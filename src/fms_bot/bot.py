@@ -244,6 +244,100 @@ class FMSBot(commands.Bot):
 
 
 def _register_commands(bot: FMSBot) -> None:
+    @bot.tree.command(name="help", description="顯示 FindMeStore Bot 的所有指令說明")
+    async def help_cmd(interaction: discord.Interaction) -> None:
+        embed = discord.Embed(
+            title="📖 FindMeStore Bot 指令說明",
+            description="提供商品查詢、個人預購截止私訊提醒，以及伺服器頻道的上架／完售／補貨／分級低庫存通知。",
+            color=discord.Color.blurple(),
+        )
+        embed.add_field(
+            name="🔍 商品查詢",
+            value=(
+                "`/search <關鍵字>` — 搜尋商品、即時庫存與預購截止時間\n"
+                "`/preorders [藝人]` — 列出目前進行中的預購商品\n"
+                "`/status` — 查看商品資料庫更新時間與同步狀態"
+            ),
+            inline=False,
+        )
+        embed.add_field(
+            name="🔔 個人預購私訊訂閱（DM）",
+            value=(
+                "`/subscribe item <商品>` — 訂閱單一商品的預購截止提醒\n"
+                "`/subscribe vendor <藝人>` — 訂閱特定藝人／品牌的所有預購\n"
+                "`/subscribe all` — 訂閱全部預購商品\n"
+                "`/unsubscribe item|vendor|all` — 取消對應訂閱\n"
+                "`/my-subscriptions` — 查看目前的訂閱清單與偏好\n"
+                "`/settings [timezone] [remind_days]` — 設定個人時區與提前提醒天數（預設 `7,3,1`）"
+            ),
+            inline=False,
+        )
+        embed.add_field(
+            name="📢 伺服器頻道通知（需「管理頻道」權限）",
+            value=(
+                "`/channel setup [timezone] [thresholds]` — 啟用此頻道通知（預設低庫存門檻 `50,10`）\n"
+                "`/channel thresholds <門檻>` — 修改分級低庫存門檻（例如 `50,10` 或 `100,30,5`）\n"
+                "`/channel toggle [new_item] [sold_out] [restock] [low_stock]` — 開關各類通知\n"
+                "`/channel status` — 查看此頻道目前的設定\n"
+                "`/channel remove` — 停用此頻道通知"
+            ),
+            inline=False,
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @bot.tree.command(name="status", description="顯示商品資料庫的更新狀態與統計")
+    async def status_cmd(interaction: discord.Interaction) -> None:
+        status = bot.catalog.get_status()
+        if status is None:
+            await interaction.response.send_message(
+                "⚠️ 尚未找到商品資料庫（`catalog.db` 尚未建立或同步尚未完成）。",
+                ephemeral=True,
+            )
+            return
+
+        prefs = bot.state_db.get_user_prefs(interaction.user.id)
+        latest = status.latest_run
+        last_ok = status.last_ok_run
+
+        if latest is None:
+            color = discord.Color.light_grey()
+            state_label = "尚無同步紀錄"
+        elif latest.status == "ok":
+            color = discord.Color.green()
+            state_label = f"✅ 正常（#{latest.id}，當次事件 {latest.event_count} 筆）"
+        else:
+            color = discord.Color.orange()
+            err = (latest.error_message or "未知錯誤")[:150]
+            state_label = f"⚠️ 最近一次失敗（#{latest.id}）：{err}"
+
+        embed = discord.Embed(title="📊 商品資料庫更新狀態", color=color)
+        embed.add_field(name="同步狀態", value=state_label, inline=False)
+
+        if last_ok and last_ok.finished_at:
+            ts = int(last_ok.finished_at.timestamp())
+            local_str = format_local_time(last_ok.finished_at, prefs.timezone)
+            embed.add_field(
+                name="最後成功更新",
+                value=f"{local_str}（<t:{ts}:R>）",
+                inline=False,
+            )
+        else:
+            embed.add_field(name="最後成功更新", value="尚無成功紀錄", inline=False)
+
+        if latest and latest.status != "ok" and latest.finished_at:
+            fail_ts = int(latest.finished_at.timestamp())
+            embed.add_field(
+                name="最近失敗時間",
+                value=f"{format_local_time(latest.finished_at, prefs.timezone)}（<t:{fail_ts}:R>）",
+                inline=False,
+            )
+
+        embed.add_field(name="上架商品數", value=str(status.active_items), inline=True)
+        embed.add_field(name="規格總數", value=str(status.active_variants), inline=True)
+        embed.add_field(name="進行中預購", value=str(status.active_preorders), inline=True)
+
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
     async def item_autocomplete(
         interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice[str]]:

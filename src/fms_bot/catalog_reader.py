@@ -55,6 +55,27 @@ class CatalogEvent:
     created_at: datetime
 
 
+@dataclass(frozen=True)
+class SyncRunInfo:
+    id: int
+    started_at: datetime
+    finished_at: datetime | None
+    item_count: int
+    variant_count: int
+    event_count: int
+    status: str
+    error_message: str | None
+
+
+@dataclass(frozen=True)
+class CatalogStatus:
+    active_items: int
+    active_variants: int
+    active_preorders: int
+    latest_run: SyncRunInfo | None
+    last_ok_run: SyncRunInfo | None
+
+
 class CatalogReader:
     """Read-only accessor for catalog.db produced by fms-sync."""
 
@@ -264,3 +285,51 @@ class CatalogReader:
                 (like, limit),
             ).fetchall()
         return [str(r["vendor"]) for r in rows]
+
+    def _row_to_sync_run(self, r: sqlite3.Row | None) -> SyncRunInfo | None:
+        if r is None:
+            return None
+        return SyncRunInfo(
+            id=int(r["id"]),
+            started_at=_parse_iso(r["started_at"]) or datetime.now(timezone.utc),
+            finished_at=_parse_iso(r["finished_at"]),
+            item_count=int(r["item_count"]),
+            variant_count=int(r["variant_count"]),
+            event_count=int(r["event_count"]),
+            status=str(r["status"]),
+            error_message=r["error_message"],
+        )
+
+    def get_status(self, now: datetime | None = None) -> CatalogStatus | None:
+        if not self.exists():
+            return None
+        now_iso = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
+        with self._connect() as conn:
+            active_items = int(
+                conn.execute("SELECT COUNT(*) FROM items WHERE is_active = 1").fetchone()[0]
+            )
+            active_variants = int(
+                conn.execute("SELECT COUNT(*) FROM variants WHERE is_active = 1").fetchone()[0]
+            )
+            active_preorders = int(
+                conn.execute(
+                    """
+                    SELECT COUNT(*) FROM items
+                    WHERE is_active = 1 AND preorder_end IS NOT NULL AND preorder_end > ?
+                    """,
+                    (now_iso,),
+                ).fetchone()[0]
+            )
+            latest = conn.execute(
+                "SELECT * FROM sync_runs ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            last_ok = conn.execute(
+                "SELECT * FROM sync_runs WHERE status = 'ok' ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        return CatalogStatus(
+            active_items=active_items,
+            active_variants=active_variants,
+            active_preorders=active_preorders,
+            latest_run=self._row_to_sync_run(latest),
+            last_ok_run=self._row_to_sync_run(last_ok),
+        )
