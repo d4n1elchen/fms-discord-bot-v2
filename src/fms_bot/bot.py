@@ -76,6 +76,66 @@ class FMSBot(commands.Bot):
         if self.user not in message.mentions:
             return
 
+        is_configured_channel = (
+            message.guild is not None
+            and self.state_db.get_channel(message.channel.id) is not None
+        )
+
+        if is_configured_channel:
+            item = self.catalog.get_random_available_item()
+            if item is not None:
+                embed = discord.Embed(
+                    title=f"🎲 隨機推薦：{item.title}",
+                    url=item.link,
+                    color=discord.Color.magenta(),
+                )
+                embed.add_field(name="藝人 / 品牌", value=item.vendor, inline=True)
+                embed.add_field(name="分類", value=item.product_type or "-", inline=True)
+                if item.preorder_end:
+                    embed.add_field(
+                        name="預購截止",
+                        value=format_discord_time(item.preorder_end),
+                        inline=False,
+                    )
+                avail_variants = [v for v in item.variants if v.available]
+                if avail_variants:
+                    v_lines = []
+                    for v in avail_variants[:5]:
+                        st = f"庫存 {v.quantity}" if v.quantity > 0 else "有貨"
+                        v_lines.append(f"• {variant_label(v)} — ¥{v.price}（{st}）")
+                    if len(avail_variants) > 5:
+                        v_lines.append(f"... 共 {len(avail_variants)} 種可購規格")
+                    embed.add_field(name="可購規格", value="\n".join(v_lines), inline=False)
+                if item.image_url:
+                    embed.set_thumbnail(url=item.image_url)
+
+                view = (
+                    build_item_subscribe_view(item.id)
+                    if item.preorder_end
+                    else None
+                )
+                try:
+                    if view is not None:
+                        await message.reply(
+                            content="今天推薦給你這個！かふかふ🌸",
+                            embed=embed,
+                            view=view,
+                            mention_author=False,
+                        )
+                    else:
+                        await message.reply(
+                            content="今天推薦給你這個！かふかふ🌸",
+                            embed=embed,
+                            mention_author=False,
+                        )
+                except discord.HTTPException as exc:
+                    log.warning(
+                        "Failed replying with recommendation in channel %d: %s",
+                        message.channel.id,
+                        exc,
+                    )
+                return
+
         lines = [
             "嗨！我是 **FindMeStore 通知小幫手**，可以幫你追蹤 FindMeStore 的商品動態：",
             "• 🔍 **查詢商品**：`/search` 查商品與庫存、`/preorders` 看進行中預購、`/vendors` 看藝人與別名、`/status` 看資料庫更新狀態",
@@ -84,7 +144,7 @@ class FMSBot(commands.Bot):
             "• 📖 輸入 `/help` 可查看完整指令說明",
         ]
 
-        if message.guild is not None and self.state_db.get_channel(message.channel.id) is None:
+        if message.guild is not None:
             lines.append(
                 "\n💡 **這個頻道目前尚未啟用通知喔！**\n"
                 "有「管理頻道」權限的成員可以輸入 `/channel setup`（或自訂門檻 `/channel setup thresholds:50,10`）開啟通知。"

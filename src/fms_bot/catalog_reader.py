@@ -188,6 +188,29 @@ class CatalogReader:
             for r in rows
         ]
 
+    def get_random_available_item(self) -> CatalogItem | None:
+        """Return a random active item that has at least one available variant."""
+        if not self.exists():
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT i.* FROM items i
+                WHERE i.is_active = 1
+                  AND EXISTS (
+                      SELECT 1 FROM variants v
+                      WHERE v.item_id = i.id AND v.is_active = 1 AND v.available = 1
+                  )
+                ORDER BY RANDOM()
+                LIMIT 1
+                """
+            ).fetchone()
+            if not row:
+                return None
+            item_id = int(row["id"])
+            variants = self._fetch_variants_by_item(conn, [item_id]).get(item_id, [])
+            return self._row_to_item(row, tuple(variants))
+
     def get_item(self, item_id: int) -> CatalogItem | None:
         if not self.exists():
             return None
