@@ -27,7 +27,7 @@ from .ui import (
     preorder_end_key,
     variant_label,
 )
-from .vendors import format_vendor_choice_label, resolve_vendor_alias
+from .vendors import VENDOR_ALIASES, format_vendor_choice_label, resolve_vendor_alias
 
 log = logging.getLogger("fms_bot")
 
@@ -272,6 +272,7 @@ def _register_commands(bot: FMSBot) -> None:
             value=(
                 "`/search <關鍵字>` — 搜尋商品、即時庫存與預購截止時間\n"
                 "`/preorders [藝人]` — 列出目前進行中的預購商品\n"
+                "`/vendors` — 查看所有藝人／品牌列表與支援的別名\n"
                 "`/status` — 查看商品資料庫更新時間與同步狀態"
             ),
             inline=False,
@@ -300,6 +301,57 @@ def _register_commands(bot: FMSBot) -> None:
             inline=False,
         )
         await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @bot.tree.command(name="vendors", description="列出所有藝人 / 品牌與支援的別名")
+    async def vendors_cmd(interaction: discord.Interaction) -> None:
+        vendors = bot.catalog.list_vendors_with_counts()
+        if not vendors:
+            await interaction.response.send_message(
+                "目前資料庫中沒有任何藝人／品牌資料。", ephemeral=True
+            )
+            return
+
+        lines: list[str] = []
+        for vendor, count in vendors:
+            aliases = VENDOR_ALIASES.get(vendor)
+            if aliases:
+                alias_str = " / ".join(aliases[:4])
+                lines.append(f"• **{vendor}**（`{alias_str}`）— {count} 件")
+            else:
+                lines.append(f"• **{vendor}** — {count} 件")
+
+        # Split into multiple embeds if description exceeds 3800 chars
+        embeds: list[discord.Embed] = []
+        buf: list[str] = []
+        buf_len = 0
+        for line in lines:
+            if buf and buf_len + len(line) + 1 > 3800:
+                embeds.append(
+                    discord.Embed(
+                        title=f"🎤 藝人 / 品牌列表（共 {len(vendors)} 個）"
+                        if not embeds
+                        else None,
+                        description="\n".join(buf),
+                        color=discord.Color.blurple(),
+                    )
+                )
+                buf = []
+                buf_len = 0
+            buf.append(line)
+            buf_len += len(line) + 1
+        if buf:
+            embeds.append(
+                discord.Embed(
+                    title=f"🎤 藝人 / 品牌列表（共 {len(vendors)} 個）"
+                    if not embeds
+                    else None,
+                    description="\n".join(buf),
+                    color=discord.Color.blurple(),
+                )
+            )
+
+        embeds[-1].set_footer(text="訂閱藝人時會自動包含聯名商品（例如訂閱 花譜 / KAF 會包含 花譜×理芽）")
+        await interaction.response.send_message(embeds=embeds, ephemeral=True)
 
     @bot.tree.command(name="status", description="顯示商品資料庫的更新狀態與統計")
     async def status_cmd(interaction: discord.Interaction) -> None:

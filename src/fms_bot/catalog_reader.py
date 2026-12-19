@@ -271,7 +271,7 @@ class CatalogReader:
             vmap = self._fetch_variants_by_item(conn, ids)
             return [self._row_to_item(r, tuple(vmap.get(int(r["id"]), []))) for r in rows]
 
-    def list_vendors(self, query: str = "", limit: int = 25) -> list[str]:
+    def list_vendors_with_counts(self) -> list[tuple[str, int]]:
         if not self.exists():
             return []
         with self._connect() as conn:
@@ -283,7 +283,10 @@ class CatalogReader:
                 ORDER BY cnt DESC, vendor ASC
                 """
             ).fetchall()
-        all_vendors = [str(r["vendor"]) for r in rows]
+        return [(str(r["vendor"]), int(r["cnt"])) for r in rows]
+
+    def list_vendors(self, query: str = "", limit: int = 25) -> list[str]:
+        all_vendors = [v for v, _ in self.list_vendors_with_counts()]
         return filter_vendors_with_aliases(all_vendors, query, limit=limit)
 
     def _row_to_sync_run(self, r: sqlite3.Row | None) -> SyncRunInfo | None:
