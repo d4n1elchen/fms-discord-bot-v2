@@ -172,6 +172,11 @@ class PreorderReminderTests(unittest.TestCase):
         self.assertTrue(vendor_matches("明透", "明透・琶舞"))
         self.assertFalse(vendor_matches("花譜", "春猿火"))
 
+        # Subscribing to V.W.P / VWP matches V.W.P + all 5 members + their collabs
+        for member_vendor in ("V.W.P", "花譜", "理芽", "春猿火", "ヰ世界情緒", "幸祜", "花譜×理芽", "春猿火×ヰ世界情緒"):
+            self.assertTrue(vendor_matches("VWP", member_vendor), member_vendor)
+        self.assertFalse(vendor_matches("VWP", "DUSTCELL"))
+
         # Autocomplete finds 花譜 when typing 'kaf'
         res = filter_vendors_with_aliases(["DUSTCELL", "花譜", "理芽"], "kaf")
         self.assertEqual(res, ["花譜"])

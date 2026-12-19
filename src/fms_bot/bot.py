@@ -32,7 +32,7 @@ from .ui import (
     preorder_end_key,
     variant_label,
 )
-from .vendors import VENDOR_ALIASES, format_vendor_choice_label, resolve_vendor_alias
+from .vendors import VENDOR_ALIASES, VENDOR_GROUPS, format_vendor_choice_label, resolve_vendor_alias
 
 log = logging.getLogger("fms_bot")
 
@@ -549,7 +549,9 @@ def _register_commands(bot: FMSBot) -> None:
                 )
             )
 
-        embeds[-1].set_footer(text="訂閱藝人時會自動包含聯名商品（例如訂閱 花譜 / KAF 會包含 花譜×理芽）")
+        embeds[-1].set_footer(
+            text="訂閱藝人會自動包含聯名商品；訂閱 V.W.P 會自動包含五位成員（花譜／理芽／春猿火／ヰ世界情緒／幸祜）"
+        )
         await interaction.response.send_message(embeds=embeds, ephemeral=True)
 
     @bot.tree.command(name="status", description="顯示商品資料庫的更新狀態與統計")
@@ -720,8 +722,14 @@ def _register_commands(bot: FMSBot) -> None:
     async def sub_vendor_cmd(interaction: discord.Interaction, vendor: str) -> None:
         canonical = resolve_vendor_alias(vendor)
         added = bot.state_db.add_subscription(interaction.user.id, "vendor", canonical)
+        members = VENDOR_GROUPS.get(canonical)
+        extra = (
+            f"（含成員：{'／'.join(members)} 及聯名商品）"
+            if members
+            else "（含相關聯名商品）"
+        )
         msg = (
-            f"✅ 已訂閱「{canonical}」（含相關聯名商品）的所有預購截止私訊提醒！"
+            f"✅ 已訂閱「{canonical}」{extra}的所有預購截止私訊提醒！"
             if added
             else f"ℹ️ 你已經訂閱過「{canonical}」了。"
         )

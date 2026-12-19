@@ -36,6 +36,11 @@ VENDOR_ALIASES: dict[str, tuple[str, ...]] = {
     "ど〜ぱみん": ("DOPAMINE", "どーぱみん"),
 }
 
+# Group vendor -> member vendors automatically matched when subscribing to the group
+VENDOR_GROUPS: dict[str, tuple[str, ...]] = {
+    "V.W.P": ("花譜", "理芽", "春猿火", "ヰ世界情緒", "幸祜"),
+}
+
 _COLLAB_SPLIT_RE = re.compile(r"[×xX・＋+／/&_]+")
 
 
@@ -66,6 +71,7 @@ def vendor_matches(subscribed_vendor: str, item_vendor: str) -> bool:
     Supports:
     - Exact match (case-insensitive)
     - Alias resolution (e.g. subscribed 'KAF' matches '花譜' and '花譜×理芽')
+    - Group expansion (e.g. subscribed 'V.W.P' also matches its 5 members and their collabs)
     - Collaboration / compound vendor names (e.g. '花譜' matches '花譜×理芽',
       '明透' matches '明透・琶舞', '神椿市建設中。' matches 'REGENERATE_神椿市建設中。')
     """
@@ -78,6 +84,11 @@ def vendor_matches(subscribed_vendor: str, item_vendor: str) -> bool:
         return False
 
     if sub_n == item_n:
+        return True
+
+    # Expand group subscriptions (e.g. V.W.P -> 5 members)
+    members = VENDOR_GROUPS.get(sub_canon)
+    if members and any(vendor_matches(m, item_canon) for m in members):
         return True
 
     # Split compound / collab vendor names into tokens
