@@ -148,3 +148,50 @@ def find_due_preorder_reminders(
             )
 
     return due
+
+
+@dataclass(frozen=True)
+class StaleCheckDecision:
+    action: str  # 'none' | 'alert_stale' | 'alert_recovered'
+    age_minutes: float | None
+
+
+def evaluate_catalog_freshness(
+    *,
+    last_ok_at: datetime | None,
+    stale_after_minutes: int,
+    last_alerted_at: datetime | None,
+    realert_cooldown_minutes: int = 360,
+    now: datetime | None = None,
+) -> StaleCheckDecision:
+    """
+    Decide whether to send a stale-DB alert or recovery DM to the bot owner.
+
+    - If `last_ok_at` is None or older than `stale_after_minutes`:
+      alert if never alerted or `realert_cooldown_minutes` has elapsed.
+    - If `last_ok_at` is fresh and `last_alerted_at` is set:
+      send a recovery notice once.
+    """
+    now_utc = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+
+    if last_ok_at is None:
+        if last_alerted_at is None or (
+            now_utc - last_alerted_at.astimezone(timezone.utc)
+            >= timedelta(minutes=realert_cooldown_minutes)
+        ):
+            return StaleCheckDecision("alert_stale", None)
+        return StaleCheckDecision("none", None)
+
+    age = (now_utc - last_ok_at.astimezone(timezone.utc)).total_seconds() / 60.0
+    if age >= stale_after_minutes:
+        if last_alerted_at is None or (
+            now_utc - last_alerted_at.astimezone(timezone.utc)
+            >= timedelta(minutes=realert_cooldown_minutes)
+        ):
+            return StaleCheckDecision("alert_stale", age)
+        return StaleCheckDecision("none", age)
+
+    if last_alerted_at is not None:
+        return StaleCheckDecision("alert_recovered", age)
+
+    return StaleCheckDecision("none", age)

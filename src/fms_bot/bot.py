@@ -2,13 +2,18 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import datetime, timezone
 from pathlib import Path
 
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
-from .alerts import evaluate_low_stock, find_due_preorder_reminders
+from .alerts import (
+    evaluate_catalog_freshness,
+    evaluate_low_stock,
+    find_due_preorder_reminders,
+)
 from .catalog_reader import CatalogReader
 from .state_db import (
     BotStateDB,
@@ -44,12 +49,29 @@ class FMSBot(commands.Bot):
         catalog_db: str | Path,
         bot_db: str | Path,
         test_guild_id: int | None = None,
+        stale_minutes: int = 120,
     ):
         intents = discord.Intents.default()
         super().__init__(command_prefix="!", intents=intents)
         self.catalog = CatalogReader(catalog_db)
         self.state_db = BotStateDB(bot_db)
         self.test_guild_id = test_guild_id
+        self.stale_minutes = max(int(stale_minutes), 1)
+        self._owner_users_cache: list[discord.User] | None = None
+
+    async def _get_owner_users(self) -> list[discord.User]:
+        if self._owner_users_cache is not None:
+            return self._owner_users_cache
+        app_info = await self.application_info()
+        owners: list[discord.User] = []
+        if app_info.team is not None:
+            for member in app_info.team.members:
+                user = self.get_user(member.id) or await self.fetch_user(member.id)
+                owners.append(user)
+        elif app_info.owner is not None:
+            owners.append(app_info.owner)
+        self._owner_users_cache = owners
+        return owners
 
     async def setup_hook(self) -> None:
         self.add_dynamic_items(SubscribeItemButton)
@@ -66,6 +88,7 @@ class FMSBot(commands.Bot):
 
         self.poll_catalog_events.start()
         self.check_preorder_reminders.start()
+        self.check_catalog_freshness.start()
 
     async def on_ready(self) -> None:
         log.info("Logged in as %s (ID: %s)", self.user, self.user.id if self.user else "?")
@@ -343,6 +366,95 @@ class FMSBot(commands.Bot):
 
     @check_preorder_reminders.before_loop
     async def _before_preorder_reminders(self) -> None:
+        await self.wait_until_ready()
+
+    @tasks.loop(minutes=10)
+    async def check_catalog_freshness(self) -> None:
+        status = self.catalog.get_status()
+        last_ok_at = (
+            status.last_ok_run.finished_at
+            if (status and status.last_ok_run and status.last_ok_run.finished_at)
+            else None
+        )
+        raw_alerted = self.state_db.get_meta("stale_last_alerted_at")
+        last_alerted_at = (
+            datetime.fromisoformat(raw_alerted) if raw_alerted else None
+        )
+
+        decision = evaluate_catalog_freshness(
+            last_ok_at=last_ok_at,
+            stale_after_minutes=self.stale_minutes,
+            last_alerted_at=last_alerted_at,
+        )
+        if decision.action == "none":
+            return
+
+        owners = await self._get_owner_users()
+        if not owners:
+            log.warning("No bot owner found for catalog freshness alert")
+            return
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        if decision.action == "alert_stale":
+            embed = discord.Embed(
+                title="🚨 商品資料庫過久未更新",
+                description=f"`catalog.db` 已超過 **{self.stale_minutes} 分鐘** 沒有成功同步紀錄，請檢查 `workstation` 的 `fms-sync`。",
+                color=discord.Color.red(),
+            )
+            if last_ok_at is not None:
+                embed.add_field(
+                    name="最後成功更新",
+                    value=format_discord_time(last_ok_at),
+                    inline=False,
+                )
+            else:
+                embed.add_field(
+                    name="最後成功更新",
+                    value="找不到資料庫或尚無成功紀錄",
+                    inline=False,
+                )
+            if (
+                status
+                and status.latest_run
+                and status.latest_run.status != "ok"
+                and status.latest_run.error_message
+            ):
+                embed.add_field(
+                    name="最近一次錯誤",
+                    value=status.latest_run.error_message[:500],
+                    inline=False,
+                )
+
+            sent_any = False
+            for owner in owners:
+                try:
+                    await owner.send(embed=embed)
+                    sent_any = True
+                except discord.HTTPException as exc:
+                    log.warning("Failed sending stale alert DM to owner %d: %s", owner.id, exc)
+            if sent_any:
+                self.state_db.set_meta("stale_last_alerted_at", now_iso)
+
+        elif decision.action == "alert_recovered":
+            embed = discord.Embed(
+                title="✅ 商品資料庫已恢復更新",
+                color=discord.Color.green(),
+            )
+            if last_ok_at is not None:
+                embed.add_field(
+                    name="最新更新時間",
+                    value=format_discord_time(last_ok_at),
+                    inline=False,
+                )
+            for owner in owners:
+                try:
+                    await owner.send(embed=embed)
+                except discord.HTTPException as exc:
+                    log.warning("Failed sending recovery DM to owner %d: %s", owner.id, exc)
+            self.state_db.delete_meta("stale_last_alerted_at")
+
+    @check_catalog_freshness.before_loop
+    async def _before_catalog_freshness(self) -> None:
         await self.wait_until_ready()
 
 

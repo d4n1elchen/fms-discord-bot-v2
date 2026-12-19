@@ -8,7 +8,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from fms_bot.alerts import evaluate_low_stock, find_due_preorder_reminders
+from fms_bot.alerts import (
+    evaluate_catalog_freshness,
+    evaluate_low_stock,
+    find_due_preorder_reminders,
+)
 from fms_bot.catalog_reader import CatalogItem
 from fms_bot.state_db import BotStateDB
 from fms_bot.ui import build_grouped_preorder_dm_batches, preorder_end_key
@@ -181,6 +185,54 @@ class PreorderReminderTests(unittest.TestCase):
         )
         self.assertEqual(len(due), 1)
         self.assertEqual(due[0].user_id, 42)
+
+    def test_catalog_freshness_stale_cooldown_and_recovery(self) -> None:
+        now = datetime(2026, 12, 19, 12, 0, tzinfo=timezone.utc)
+
+        # Fresh (30m ago) -> no alert
+        d = evaluate_catalog_freshness(
+            last_ok_at=now - timedelta(minutes=30),
+            stale_after_minutes=120,
+            last_alerted_at=None,
+            now=now,
+        )
+        self.assertEqual(d.action, "none")
+
+        # Stale (130m ago), never alerted -> alert_stale
+        d = evaluate_catalog_freshness(
+            last_ok_at=now - timedelta(minutes=130),
+            stale_after_minutes=120,
+            last_alerted_at=None,
+            now=now,
+        )
+        self.assertEqual(d.action, "alert_stale")
+
+        # Still stale, alerted 60m ago (< 360m cooldown) -> no spam
+        d = evaluate_catalog_freshness(
+            last_ok_at=now - timedelta(minutes=190),
+            stale_after_minutes=120,
+            last_alerted_at=now - timedelta(minutes=60),
+            now=now,
+        )
+        self.assertEqual(d.action, "none")
+
+        # Still stale, alerted 370m ago (>= 360m cooldown) -> re-alert
+        d = evaluate_catalog_freshness(
+            last_ok_at=now - timedelta(minutes=500),
+            stale_after_minutes=120,
+            last_alerted_at=now - timedelta(minutes=370),
+            now=now,
+        )
+        self.assertEqual(d.action, "alert_stale")
+
+        # Recovered (5m ago) after previous alert -> alert_recovered
+        d = evaluate_catalog_freshness(
+            last_ok_at=now - timedelta(minutes=5),
+            stale_after_minutes=120,
+            last_alerted_at=now - timedelta(minutes=60),
+            now=now,
+        )
+        self.assertEqual(d.action, "alert_recovered")
 
 
 if __name__ == "__main__":

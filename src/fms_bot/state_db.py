@@ -19,6 +19,11 @@ CREATE TABLE IF NOT EXISTS bot_cursor (
     value INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS bot_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS channel_configs (
     channel_id INTEGER PRIMARY KEY,
     guild_id INTEGER NOT NULL,
@@ -151,6 +156,29 @@ class BotStateDB:
                 """,
                 (key, int(value)),
             )
+
+    # --- Generic string metadata ---
+
+    def get_meta(self, key: str) -> str | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT value FROM bot_meta WHERE key = ?", (key,)
+            ).fetchone()
+            return str(row["value"]) if row else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO bot_meta (key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (key, str(value)),
+            )
+
+    def delete_meta(self, key: str) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM bot_meta WHERE key = ?", (key,))
 
     # --- Channel configs ---
 

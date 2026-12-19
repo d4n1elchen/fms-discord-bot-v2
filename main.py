@@ -38,6 +38,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional test guild ID for instant slash command registration.",
     )
+    parser.add_argument(
+        "--stale_minutes",
+        type=int,
+        default=120,
+        help="Alert bot owner via DM if catalog.db has no successful sync for this many minutes (default: 120).",
+    )
     return parser
 
 
@@ -61,6 +67,7 @@ def main() -> None:
         catalog_db=args.catalog_db,
         bot_db=args.bot_db,
         test_guild_id=args.guild_id,
+        stale_minutes=args.stale_minutes,
     )
     bot.run(token)
 
