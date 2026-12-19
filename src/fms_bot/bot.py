@@ -5,16 +5,12 @@ import logging
 from pathlib import Path
 
 import discord
-import pytz
 from discord import app_commands
 from discord.ext import commands, tasks
 
 from .alerts import evaluate_low_stock, find_due_preorder_reminders
 from .catalog_reader import CatalogReader
 from .state_db import (
-    DEFAULT_REMIND_DAYS,
-    DEFAULT_THRESHOLDS,
-    DEFAULT_TIMEZONE,
     BotStateDB,
     normalize_remind_days,
     normalize_thresholds,
@@ -27,7 +23,7 @@ from .ui import (
     build_preorder_dm_embed,
     build_restock_embed,
     build_sold_out_embed,
-    format_local_time,
+    format_discord_time,
     variant_label,
 )
 
@@ -114,7 +110,7 @@ class FMSBot(commands.Bot):
 
                 try:
                     if event.event_type == "new_item" and ch_cfg.notify_new_item:
-                        embed = build_new_item_embed(item, ch_cfg.timezone)
+                        embed = build_new_item_embed(item)
                         view = (
                             build_item_subscribe_view(item.id)
                             if item.preorder_end
@@ -219,9 +215,7 @@ class FMSBot(commands.Bot):
         for alert in due_alerts:
             try:
                 user = self.get_user(alert.user_id) or await self.fetch_user(alert.user_id)
-                embed = build_preorder_dm_embed(
-                    alert.item, alert.days_before, alert.timezone
-                )
+                embed = build_preorder_dm_embed(alert.item, alert.days_before)
                 await user.send(embed=embed)
                 self.state_db.mark_preorder_alert_sent(
                     alert.user_id, alert.item.id, alert.days_before
@@ -268,14 +262,14 @@ def _register_commands(bot: FMSBot) -> None:
                 "`/subscribe all` — 訂閱全部預購商品\n"
                 "`/unsubscribe item|vendor|all` — 取消對應訂閱\n"
                 "`/my-subscriptions` — 查看目前的訂閱清單與偏好\n"
-                "`/settings [timezone] [remind_days]` — 設定個人時區與提前提醒天數（預設 `7,3,1`）"
+                "`/settings <remind_days>` — 設定提前提醒天數（預設 `7,3,1`）"
             ),
             inline=False,
         )
         embed.add_field(
             name="📢 伺服器頻道通知（需「管理頻道」權限）",
             value=(
-                "`/channel setup [timezone] [thresholds]` — 啟用此頻道通知（預設低庫存門檻 `50,10`）\n"
+                "`/channel setup [thresholds]` — 啟用此頻道通知（預設低庫存門檻 `50,10`）\n"
                 "`/channel thresholds <門檻>` — 修改分級低庫存門檻（例如 `50,10` 或 `100,30,5`）\n"
                 "`/channel toggle [new_item] [sold_out] [restock] [low_stock]` — 開關各類通知\n"
                 "`/channel status` — 查看此頻道目前的設定\n"
@@ -295,7 +289,6 @@ def _register_commands(bot: FMSBot) -> None:
             )
             return
 
-        prefs = bot.state_db.get_user_prefs(interaction.user.id)
         latest = status.latest_run
         last_ok = status.last_ok_run
 
@@ -314,21 +307,18 @@ def _register_commands(bot: FMSBot) -> None:
         embed.add_field(name="同步狀態", value=state_label, inline=False)
 
         if last_ok and last_ok.finished_at:
-            ts = int(last_ok.finished_at.timestamp())
-            local_str = format_local_time(last_ok.finished_at, prefs.timezone)
             embed.add_field(
                 name="最後成功更新",
-                value=f"{local_str}（<t:{ts}:R>）",
+                value=format_discord_time(last_ok.finished_at),
                 inline=False,
             )
         else:
             embed.add_field(name="最後成功更新", value="尚無成功紀錄", inline=False)
 
         if latest and latest.status != "ok" and latest.finished_at:
-            fail_ts = int(latest.finished_at.timestamp())
             embed.add_field(
                 name="最近失敗時間",
-                value=f"{format_local_time(latest.finished_at, prefs.timezone)}（<t:{fail_ts}:R>）",
+                value=format_discord_time(latest.finished_at),
                 inline=False,
             )
 
@@ -364,7 +354,6 @@ def _register_commands(bot: FMSBot) -> None:
                 f"找不到符合「{query}」的商品。", ephemeral=True
             )
             return
-        prefs = bot.state_db.get_user_prefs(interaction.user.id)
         embeds = []
         for it in items:
             embed = discord.Embed(title=it.title, url=it.link, color=discord.Color.blurple())
@@ -372,7 +361,7 @@ def _register_commands(bot: FMSBot) -> None:
             if it.preorder_end:
                 embed.add_field(
                     name="預購截止",
-                    value=format_local_time(it.preorder_end, prefs.timezone),
+                    value=format_discord_time(it.preorder_end),
                     inline=True,
                 )
             lines = []
@@ -411,15 +400,12 @@ def _register_commands(bot: FMSBot) -> None:
                 "目前沒有進行中的預購商品。", ephemeral=True
             )
             return
-        prefs = bot.state_db.get_user_prefs(interaction.user.id)
         lines = []
         for it in items:
             end_str = (
-                format_local_time(it.preorder_end, prefs.timezone)
-                if it.preorder_end
-                else "-"
+                format_discord_time(it.preorder_end) if it.preorder_end else "-"
             )
-            lines.append(f"• [{it.title}]({it.link})（{it.vendor}）— 截止 `{end_str}`")
+            lines.append(f"• [{it.title}]({it.link})（{it.vendor}）— 截止 {end_str}")
         embed = discord.Embed(
             title=f"📅 預購中商品{f'（{vendor}）' if vendor else ''}",
             description="\n".join(lines)[:4000],
@@ -521,11 +507,10 @@ def _register_commands(bot: FMSBot) -> None:
                 label = f"[{it.title}]({it.link})" if it else f"商品 ID `{s.target}`"
                 lines.append(f"• 單一商品：{label}")
         embed = discord.Embed(title="🔔 我的預購提醒設定", color=discord.Color.blue())
-        embed.add_field(name="時區", value=f"`{prefs.timezone}`", inline=True)
         embed.add_field(
             name="提醒天數",
             value=", ".join(f"{d}天前" for d in prefs.remind_days),
-            inline=True,
+            inline=False,
         )
         embed.add_field(
             name="訂閱項目",
@@ -534,44 +519,30 @@ def _register_commands(bot: FMSBot) -> None:
         )
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
-    @bot.tree.command(name="settings", description="設定個人時區與預購提醒天數")
+    @bot.tree.command(name="settings", description="設定個人預購提醒天數")
     @app_commands.describe(
-        timezone="IANA 時區，例如 Asia/Taipei、America/Los_Angeles、Asia/Tokyo",
         remind_days="提前提醒天數（逗號分隔），例如 7,3,1",
     )
     async def settings_cmd(
         interaction: discord.Interaction,
-        timezone: str | None = None,
-        remind_days: str | None = None,
+        remind_days: str,
     ) -> None:
-        if timezone is not None:
-            try:
-                pytz.timezone(timezone)
-            except pytz.UnknownTimeZoneError:
-                await interaction.response.send_message(
-                    f"無效的時區 `{timezone}`，請使用例如 `Asia/Taipei` 或 `America/Los_Angeles`。",
-                    ephemeral=True,
-                )
-                return
-
-        parsed_days: tuple[int, ...] | None = None
-        if remind_days is not None:
-            try:
-                parsed_days = normalize_remind_days(_parse_int_csv(remind_days))
-                if not parsed_days:
-                    raise ValueError
-            except ValueError:
-                await interaction.response.send_message(
-                    "提醒天數格式錯誤，請輸入正整數並用逗號分隔，例如 `7,3,1`。",
-                    ephemeral=True,
-                )
-                return
+        try:
+            parsed_days = normalize_remind_days(_parse_int_csv(remind_days))
+            if not parsed_days:
+                raise ValueError
+        except ValueError:
+            await interaction.response.send_message(
+                "提醒天數格式錯誤，請輸入正整數並用逗號分隔，例如 `7,3,1`。",
+                ephemeral=True,
+            )
+            return
 
         prefs = bot.state_db.upsert_user_prefs(
-            interaction.user.id, timezone=timezone, remind_days=parsed_days
+            interaction.user.id, remind_days=parsed_days
         )
         await interaction.response.send_message(
-            f"✅ 已更新個人設定：時區 `{prefs.timezone}`，提醒天數 `{','.join(str(d) for d in prefs.remind_days)}`。",
+            f"✅ 已更新個人提醒天數：`{','.join(str(d) for d in prefs.remind_days)}` 天前。",
             ephemeral=True,
         )
 
@@ -586,22 +557,13 @@ def _register_commands(bot: FMSBot) -> None:
 
     @ch_group.command(name="setup", description="啟用此頻道的商品變動通知")
     @app_commands.describe(
-        timezone="時區（預設 Asia/Taipei）",
         thresholds="低庫存分級門檻（逗號分隔，預設 50,10）",
     )
     async def ch_setup_cmd(
         interaction: discord.Interaction,
-        timezone: str = DEFAULT_TIMEZONE,
         thresholds: str = "50,10",
     ) -> None:
         assert interaction.guild_id is not None and interaction.channel_id is not None
-        try:
-            pytz.timezone(timezone)
-        except pytz.UnknownTimeZoneError:
-            await interaction.response.send_message(
-                f"無效的時區 `{timezone}`。", ephemeral=True
-            )
-            return
         try:
             parsed = normalize_thresholds(_parse_int_csv(thresholds))
             if not parsed:
@@ -615,12 +577,10 @@ def _register_commands(bot: FMSBot) -> None:
         cfg = bot.state_db.upsert_channel(
             interaction.channel_id,
             interaction.guild_id,
-            timezone=timezone,
             thresholds=parsed,
         )
         await interaction.response.send_message(
             f"✅ 已在此頻道啟用通知！\n"
-            f"• 時區：`{cfg.timezone}`\n"
             f"• 低庫存分級門檻：`{', '.join(str(t) for t in cfg.low_stock_thresholds)}`",
             ephemeral=True,
         )
@@ -706,7 +666,6 @@ def _register_commands(bot: FMSBot) -> None:
             return
         await interaction.response.send_message(
             f"📢 **頻道通知設定**\n"
-            f"• 時區：`{cfg.timezone}`\n"
             f"• 低庫存分級門檻：`{', '.join(str(t) for t in cfg.low_stock_thresholds)}`\n"
             f"• 新上架：{'開' if cfg.notify_new_item else '關'} ｜ 完售：{'開' if cfg.notify_sold_out else '關'} ｜ 補貨：{'開' if cfg.notify_restock else '關'} ｜ 低庫存：{'開' if cfg.notify_low_stock else '關'}",
             ephemeral=True,

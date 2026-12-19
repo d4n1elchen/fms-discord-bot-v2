@@ -4,25 +4,24 @@ import re
 from datetime import datetime
 
 import discord
-import pytz
 
 from .catalog_reader import CatalogItem, CatalogVariant
 from .state_db import BotStateDB
 
 
-def format_local_time(dt: datetime, tz_name: str) -> str:
-    try:
-        tz = pytz.timezone(tz_name)
-    except pytz.UnknownTimeZoneError:
-        tz = pytz.timezone("Asia/Taipei")
-    return dt.astimezone(tz).strftime("%Y-%m-%d %H:%M %Z")
+def format_discord_time(dt: datetime, *, include_relative: bool = True) -> str:
+    """Format a datetime using Discord's native per-viewer timestamp tags."""
+    ts = int(dt.timestamp())
+    if include_relative:
+        return f"<t:{ts}:f>（<t:{ts}:R>）"
+    return f"<t:{ts}:f>"
 
 
 def variant_label(variant: CatalogVariant) -> str:
     return variant.name if variant.name else "預設規格"
 
 
-def build_new_item_embed(item: CatalogItem, tz_name: str) -> discord.Embed:
+def build_new_item_embed(item: CatalogItem) -> discord.Embed:
     embed = discord.Embed(
         title=f"🆕 新上架：{item.title}",
         url=item.link,
@@ -33,7 +32,7 @@ def build_new_item_embed(item: CatalogItem, tz_name: str) -> discord.Embed:
     if item.preorder_end:
         embed.add_field(
             name="預購截止",
-            value=format_local_time(item.preorder_end, tz_name),
+            value=format_discord_time(item.preorder_end),
             inline=False,
         )
     if item.variants:
@@ -106,12 +105,8 @@ def build_low_stock_embed(
     return embed
 
 
-def build_preorder_dm_embed(
-    item: CatalogItem, days_before: int, tz_name: str
-) -> discord.Embed:
-    end_str = (
-        format_local_time(item.preorder_end, tz_name) if item.preorder_end else "-"
-    )
+def build_preorder_dm_embed(item: CatalogItem, days_before: int) -> discord.Embed:
+    end_str = format_discord_time(item.preorder_end) if item.preorder_end else "-"
     embed = discord.Embed(
         title=f"⏰ 預購即將截止（剩餘 ≤ {days_before} 天）",
         description=f"[{item.title}]({item.link})",
