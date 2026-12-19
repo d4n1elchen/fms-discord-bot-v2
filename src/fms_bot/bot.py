@@ -27,6 +27,7 @@ from .ui import (
     preorder_end_key,
     variant_label,
 )
+from .vendors import format_vendor_choice_label, resolve_vendor_alias
 
 log = logging.getLogger("fms_bot")
 
@@ -364,7 +365,10 @@ def _register_commands(bot: FMSBot) -> None:
         interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice[str]]:
         vendors = bot.catalog.list_vendors(current, limit=25)
-        return [app_commands.Choice(name=v[:100], value=v) for v in vendors]
+        return [
+            app_commands.Choice(name=format_vendor_choice_label(v), value=v)
+            for v in vendors
+        ]
 
     @bot.tree.command(name="search", description="搜尋 FindMeStore 商品與庫存")
     @app_commands.describe(query="商品名稱或藝人關鍵字")
@@ -459,15 +463,16 @@ def _register_commands(bot: FMSBot) -> None:
         )
         await interaction.response.send_message(msg, ephemeral=True)
 
-    @sub_group.command(name="vendor", description="訂閱特定藝人 / 品牌的所有預購商品")
-    @app_commands.describe(vendor="藝人 / 品牌名稱")
+    @sub_group.command(name="vendor", description="訂閱特定藝人 / 品牌的所有預購商品（含聯名與別名）")
+    @app_commands.describe(vendor="藝人 / 品牌名稱或別名（如 花譜、KAF、RIM、VWP）")
     @app_commands.autocomplete(vendor=vendor_autocomplete)
     async def sub_vendor_cmd(interaction: discord.Interaction, vendor: str) -> None:
-        added = bot.state_db.add_subscription(interaction.user.id, "vendor", vendor)
+        canonical = resolve_vendor_alias(vendor)
+        added = bot.state_db.add_subscription(interaction.user.id, "vendor", canonical)
         msg = (
-            f"✅ 已訂閱「{vendor}」的所有預購截止私訊提醒！"
+            f"✅ 已訂閱「{canonical}」（含相關聯名商品）的所有預購截止私訊提醒！"
             if added
-            else f"ℹ️ 你已經訂閱過「{vendor}」了。"
+            else f"ℹ️ 你已經訂閱過「{canonical}」了。"
         )
         await interaction.response.send_message(msg, ephemeral=True)
 
@@ -497,9 +502,12 @@ def _register_commands(bot: FMSBot) -> None:
     @unsub_group.command(name="vendor", description="取消藝人 / 品牌訂閱")
     @app_commands.autocomplete(vendor=vendor_autocomplete)
     async def unsub_vendor_cmd(interaction: discord.Interaction, vendor: str) -> None:
-        removed = bot.state_db.remove_subscription(interaction.user.id, "vendor", vendor)
+        canonical = resolve_vendor_alias(vendor)
+        removed = bot.state_db.remove_subscription(
+            interaction.user.id, "vendor", canonical
+        ) or bot.state_db.remove_subscription(interaction.user.id, "vendor", vendor)
         await interaction.response.send_message(
-            f"🔕 已取消「{vendor}」訂閱。" if removed else f"你尚未訂閱「{vendor}」。",
+            f"🔕 已取消「{canonical}」訂閱。" if removed else f"你尚未訂閱「{canonical}」。",
             ephemeral=True,
         )
 

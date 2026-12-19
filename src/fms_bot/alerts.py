@@ -6,6 +6,7 @@ from typing import Sequence
 
 from .catalog_reader import CatalogItem
 from .state_db import BotStateDB
+from .vendors import vendor_matches
 
 
 @dataclass(frozen=True)
@@ -115,11 +116,10 @@ def find_due_preorder_reminders(
         if remaining <= timedelta(0):
             continue
 
-        matched_users = (
-            set(all_users)
-            | by_item.get(str(item.id), set())
-            | by_vendor.get(item.vendor, set())
-        )
+        matched_users = set(all_users) | by_item.get(str(item.id), set())
+        for sub_vendor, uids in by_vendor.items():
+            if vendor_matches(sub_vendor, item.vendor):
+                matched_users.update(uids)
         for user_id in sorted(matched_users):
             prefs = prefs_cache.get(user_id)
             if prefs is None:

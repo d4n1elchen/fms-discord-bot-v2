@@ -7,6 +7,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
+from .vendors import filter_vendors_with_aliases, resolve_vendor_alias, vendor_matches
+
 
 def _parse_iso(value: str | None) -> datetime | None:
     if not value:
@@ -222,9 +224,12 @@ class CatalogReader:
     ) -> list[CatalogItem]:
         if not self.exists():
             return []
-        like = f"%{query.strip()}%"
-        where = "is_active = 1 AND (title LIKE ? OR vendor LIKE ?)"
-        params: list[object] = [like, like]
+        q = query.strip()
+        resolved = resolve_vendor_alias(q)
+        like = f"%{q}%"
+        like_resolved = f"%{resolved}%"
+        where = "is_active = 1 AND (title LIKE ? OR vendor LIKE ? OR title LIKE ? OR vendor LIKE ?)"
+        params: list[object] = [like, like, like_resolved, like_resolved]
         if preorder_only:
             now_iso = datetime.now(timezone.utc).isoformat()
             where += " AND preorder_end IS NOT NULL AND preorder_end > ?"
@@ -250,22 +255,18 @@ class CatalogReader:
         if not self.exists():
             return []
         now_iso = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
-        where = "is_active = 1 AND preorder_end IS NOT NULL AND preorder_end > ?"
-        params: list[object] = [now_iso]
-        if vendor:
-            where += " AND vendor = ?"
-            params.append(vendor)
-        params.append(limit)
         with self._connect() as conn:
             rows = conn.execute(
-                f"""
+                """
                 SELECT * FROM items
-                WHERE {where}
+                WHERE is_active = 1 AND preorder_end IS NOT NULL AND preorder_end > ?
                 ORDER BY preorder_end ASC
-                LIMIT ?
                 """,
-                params,
+                (now_iso,),
             ).fetchall()
+            if vendor:
+                rows = [r for r in rows if vendor_matches(vendor, str(r["vendor"]))]
+            rows = rows[:limit]
             ids = [int(r["id"]) for r in rows]
             vmap = self._fetch_variants_by_item(conn, ids)
             return [self._row_to_item(r, tuple(vmap.get(int(r["id"]), []))) for r in rows]
@@ -273,18 +274,17 @@ class CatalogReader:
     def list_vendors(self, query: str = "", limit: int = 25) -> list[str]:
         if not self.exists():
             return []
-        like = f"%{query.strip()}%"
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT DISTINCT vendor FROM items
-                WHERE is_active = 1 AND vendor LIKE ?
-                ORDER BY vendor ASC
-                LIMIT ?
-                """,
-                (like, limit),
+                SELECT vendor, COUNT(*) AS cnt FROM items
+                WHERE is_active = 1
+                GROUP BY vendor
+                ORDER BY cnt DESC, vendor ASC
+                """
             ).fetchall()
-        return [str(r["vendor"]) for r in rows]
+        all_vendors = [str(r["vendor"]) for r in rows]
+        return filter_vendors_with_aliases(all_vendors, query, limit=limit)
 
     def _row_to_sync_run(self, r: sqlite3.Row | None) -> SyncRunInfo | None:
         if r is None:

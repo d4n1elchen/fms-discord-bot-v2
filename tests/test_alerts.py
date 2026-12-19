@@ -12,6 +12,7 @@ from fms_bot.alerts import evaluate_low_stock, find_due_preorder_reminders
 from fms_bot.catalog_reader import CatalogItem
 from fms_bot.state_db import BotStateDB
 from fms_bot.ui import build_grouped_preorder_dm_batches, preorder_end_key
+from fms_bot.vendors import filter_vendors_with_aliases, resolve_vendor_alias, vendor_matches
 
 
 class LowStockTests(unittest.TestCase):
@@ -153,6 +154,33 @@ class PreorderReminderTests(unittest.TestCase):
         header, embeds = batches[0]
         self.assertIn("11 件商品", header)
         self.assertEqual(len(embeds), 2)
+
+    def test_vendor_aliases_and_collab_matching(self) -> None:
+        self.assertEqual(resolve_vendor_alias("kaf"), "花譜")
+        self.assertEqual(resolve_vendor_alias("RIM"), "理芽")
+        self.assertEqual(resolve_vendor_alias("vwp"), "V.W.P")
+
+        # Subscribing to KAF / 花譜 matches both 花譜 and 花譜×理芽
+        self.assertTrue(vendor_matches("KAF", "花譜"))
+        self.assertTrue(vendor_matches("花譜", "花譜×理芽"))
+        self.assertTrue(vendor_matches("理芽", "花譜×理芽"))
+        self.assertTrue(vendor_matches("春猿火", "春猿火×ヰ世界情緒"))
+        self.assertTrue(vendor_matches("明透", "明透・琶舞"))
+        self.assertFalse(vendor_matches("花譜", "春猿火"))
+
+        # Autocomplete finds 花譜 when typing 'kaf'
+        res = filter_vendors_with_aliases(["DUSTCELL", "花譜", "理芽"], "kaf")
+        self.assertEqual(res, ["花譜"])
+
+        # Preorder reminder matches collab vendor when subscribed to 花譜
+        now = datetime(2026, 12, 10, 0, 0, tzinfo=timezone.utc)
+        collab_item = self._make_preorder_item(99, "花譜×理芽", now + timedelta(hours=12))
+        self.state_db.add_subscription(42, "vendor", "花譜")
+        due = find_due_preorder_reminders(
+            preorder_items=[collab_item], state_db=self.state_db, now=now
+        )
+        self.assertEqual(len(due), 1)
+        self.assertEqual(due[0].user_id, 42)
 
 
 if __name__ == "__main__":
