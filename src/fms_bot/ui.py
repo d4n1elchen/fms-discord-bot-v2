@@ -6,7 +6,7 @@ from typing import Sequence
 
 import discord
 
-from .catalog_reader import CatalogItem, CatalogVariant
+from .catalog_reader import CatalogCollection, CatalogItem, CatalogVariant
 from .state_db import BotStateDB
 
 
@@ -20,6 +20,23 @@ def format_discord_time(dt: datetime, *, include_relative: bool = True) -> str:
 
 def variant_label(variant: CatalogVariant) -> str:
     return variant.name if variant.name else "預設規格"
+
+
+def build_new_collection_embed(col: CatalogCollection) -> discord.Embed:
+    embed = discord.Embed(
+        title=f"🎉 新專區上線：{col.title}",
+        url=col.link,
+        color=discord.Color.purple(),
+    )
+    embed.add_field(name="商品數量", value=f"{col.products_count} 件", inline=True)
+    embed.add_field(
+        name="發布時間",
+        value=format_discord_time(col.published_at),
+        inline=True,
+    )
+    if col.image_url:
+        embed.set_image(url=col.image_url)
+    return embed
 
 
 def build_new_item_embed(item: CatalogItem) -> discord.Embed:

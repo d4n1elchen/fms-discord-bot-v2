@@ -44,6 +44,17 @@ class CatalogItem:
 
 
 @dataclass(frozen=True)
+class CatalogCollection:
+    id: int
+    handle: str
+    title: str
+    link: str
+    image_url: str | None
+    products_count: int
+    published_at: datetime
+
+
+@dataclass(frozen=True)
 class CatalogEvent:
     id: int
     sync_run_id: int
@@ -210,6 +221,33 @@ class CatalogReader:
             item_id = int(row["id"])
             variants = self._fetch_variants_by_item(conn, [item_id]).get(item_id, [])
             return self._row_to_item(row, tuple(variants))
+
+    def get_collection(self, collection_id: int) -> CatalogCollection | None:
+        if not self.exists():
+            return None
+        try:
+            with self._connect() as conn:
+                r = conn.execute(
+                    """
+                    SELECT id, handle, title, link, image_url, products_count, published_at
+                    FROM collections
+                    WHERE id = ?
+                    """,
+                    (collection_id,),
+                ).fetchone()
+        except sqlite3.OperationalError:
+            return None
+        if not r:
+            return None
+        return CatalogCollection(
+            id=int(r["id"]),
+            handle=str(r["handle"]),
+            title=str(r["title"]),
+            link=str(r["link"]),
+            image_url=r["image_url"],
+            products_count=int(r["products_count"]),
+            published_at=_parse_iso(r["published_at"]) or datetime.now(timezone.utc),
+        )
 
     def get_item(self, item_id: int) -> CatalogItem | None:
         if not self.exists():

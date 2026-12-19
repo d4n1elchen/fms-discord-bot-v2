@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS channel_configs (
     guild_id INTEGER NOT NULL,
     timezone TEXT NOT NULL DEFAULT 'Asia/Taipei',
     notify_new_item INTEGER NOT NULL DEFAULT 1,
+    notify_new_collection INTEGER NOT NULL DEFAULT 1,
     notify_sold_out INTEGER NOT NULL DEFAULT 1,
     notify_restock INTEGER NOT NULL DEFAULT 1,
     notify_low_stock INTEGER NOT NULL DEFAULT 1,
@@ -102,6 +103,7 @@ class ChannelConfig:
     guild_id: int
     timezone: str
     notify_new_item: bool
+    notify_new_collection: bool
     notify_sold_out: bool
     notify_restock: bool
     notify_low_stock: bool
@@ -160,6 +162,14 @@ class BotStateDB:
     def _init_db(self) -> None:
         with self._connect() as conn:
             conn.executescript(SCHEMA_SQL)
+            cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(channel_configs)").fetchall()
+            }
+            if "notify_new_collection" not in cols:
+                conn.execute(
+                    "ALTER TABLE channel_configs ADD COLUMN notify_new_collection INTEGER NOT NULL DEFAULT 1"
+                )
 
     # --- Event cursor ---
 
@@ -212,6 +222,7 @@ class BotStateDB:
             guild_id=int(r["guild_id"]),
             timezone=str(r["timezone"]),
             notify_new_item=bool(r["notify_new_item"]),
+            notify_new_collection=bool(r["notify_new_collection"]),
             notify_sold_out=bool(r["notify_sold_out"]),
             notify_restock=bool(r["notify_restock"]),
             notify_low_stock=bool(r["notify_low_stock"]),
@@ -226,6 +237,7 @@ class BotStateDB:
         timezone: str = DEFAULT_TIMEZONE,
         thresholds: tuple[int, ...] = DEFAULT_THRESHOLDS,
         notify_new_item: bool = True,
+        notify_new_collection: bool = True,
         notify_sold_out: bool = True,
         notify_restock: bool = True,
         notify_low_stock: bool = True,
@@ -236,13 +248,14 @@ class BotStateDB:
                 """
                 INSERT INTO channel_configs (
                     channel_id, guild_id, timezone,
-                    notify_new_item, notify_sold_out, notify_restock, notify_low_stock,
+                    notify_new_item, notify_new_collection, notify_sold_out, notify_restock, notify_low_stock,
                     low_stock_thresholds, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(channel_id) DO UPDATE SET
                     guild_id = excluded.guild_id,
                     timezone = excluded.timezone,
                     notify_new_item = excluded.notify_new_item,
+                    notify_new_collection = excluded.notify_new_collection,
                     notify_sold_out = excluded.notify_sold_out,
                     notify_restock = excluded.notify_restock,
                     notify_low_stock = excluded.notify_low_stock,
@@ -254,6 +267,7 @@ class BotStateDB:
                     guild_id,
                     timezone,
                     int(notify_new_item),
+                    int(notify_new_collection),
                     int(notify_sold_out),
                     int(notify_restock),
                     int(notify_low_stock),

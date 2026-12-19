@@ -28,6 +28,7 @@ from .ui import (
     build_grouped_preorder_dm_batches,
     build_item_subscribe_view,
     build_low_stock_embed,
+    build_new_collection_embed,
     build_new_item_embed,
     build_restock_embed,
     build_sold_out_embed,
@@ -209,6 +210,35 @@ class FMSBot(commands.Bot):
 
         channels = self.state_db.list_channels()
         for event in events:
+            if event.event_type == "new_collection":
+                col = self.catalog.get_collection(event.item_id)
+                if col is not None:
+                    embed = build_new_collection_embed(col)
+                    for ch_cfg in channels:
+                        if not ch_cfg.notify_new_collection:
+                            continue
+                        channel = self.get_channel(ch_cfg.channel_id)
+                        if channel is None:
+                            try:
+                                channel = await self.fetch_channel(ch_cfg.channel_id)
+                            except discord.HTTPException:
+                                log.warning("Unable to fetch channel %d", ch_cfg.channel_id)
+                                continue
+                        if not isinstance(channel, discord.abc.Messageable):
+                            continue
+                        try:
+                            await channel.send(embed=embed)
+                            await asyncio.sleep(0.5)
+                        except discord.HTTPException as exc:
+                            log.warning(
+                                "Failed sending new_collection %d to channel %d: %s",
+                                event.id,
+                                ch_cfg.channel_id,
+                                exc,
+                            )
+                self.state_db.set_cursor(event.id, "last_event_id")
+                continue
+
             item = self.catalog.get_item(event.item_id)
             if not item:
                 self.state_db.set_cursor(event.id, "last_event_id")
@@ -1026,6 +1056,7 @@ def _register_commands(bot: FMSBot) -> None:
             timezone=current.timezone,
             thresholds=parsed,
             notify_new_item=current.notify_new_item,
+            notify_new_collection=current.notify_new_collection,
             notify_sold_out=current.notify_sold_out,
             notify_restock=current.notify_restock,
             notify_low_stock=current.notify_low_stock,
@@ -1039,6 +1070,7 @@ def _register_commands(bot: FMSBot) -> None:
     async def ch_toggle_cmd(
         interaction: discord.Interaction,
         new_item: bool | None = None,
+        new_collection: bool | None = None,
         sold_out: bool | None = None,
         restock: bool | None = None,
         low_stock: bool | None = None,
@@ -1056,6 +1088,11 @@ def _register_commands(bot: FMSBot) -> None:
             timezone=current.timezone,
             thresholds=current.low_stock_thresholds,
             notify_new_item=current.notify_new_item if new_item is None else new_item,
+            notify_new_collection=(
+                current.notify_new_collection
+                if new_collection is None
+                else new_collection
+            ),
             notify_sold_out=current.notify_sold_out if sold_out is None else sold_out,
             notify_restock=current.notify_restock if restock is None else restock,
             notify_low_stock=current.notify_low_stock if low_stock is None else low_stock,
@@ -1063,6 +1100,7 @@ def _register_commands(bot: FMSBot) -> None:
         await interaction.response.send_message(
             f"✅ 已更新通知開關：\n"
             f"• 新上架：{'開' if cfg.notify_new_item else '關'}\n"
+            f"• 新專區：{'開' if cfg.notify_new_collection else '關'}\n"
             f"• 完售：{'開' if cfg.notify_sold_out else '關'}\n"
             f"• 補貨：{'開' if cfg.notify_restock else '關'}\n"
             f"• 低庫存：{'開' if cfg.notify_low_stock else '關'}",
@@ -1081,7 +1119,7 @@ def _register_commands(bot: FMSBot) -> None:
         await interaction.response.send_message(
             f"📢 **頻道通知設定**\n"
             f"• 低庫存分級門檻：`{', '.join(str(t) for t in cfg.low_stock_thresholds)}`\n"
-            f"• 新上架：{'開' if cfg.notify_new_item else '關'} ｜ 完售：{'開' if cfg.notify_sold_out else '關'} ｜ 補貨：{'開' if cfg.notify_restock else '關'} ｜ 低庫存：{'開' if cfg.notify_low_stock else '關'}",
+            f"• 新上架：{'開' if cfg.notify_new_item else '關'} ｜ 新專區：{'開' if cfg.notify_new_collection else '關'} ｜ 完售：{'開' if cfg.notify_sold_out else '關'} ｜ 補貨：{'開' if cfg.notify_restock else '關'} ｜ 低庫存：{'開' if cfg.notify_low_stock else '關'}",
             ephemeral=True,
         )
 
