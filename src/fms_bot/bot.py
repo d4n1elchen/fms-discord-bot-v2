@@ -621,6 +621,7 @@ def _register_commands(bot: FMSBot) -> None:
             value=(
                 "`/search <關鍵字>` — 搜尋商品、即時庫存與預購截止時間\n"
                 "`/preorders [藝人]` — 列出目前進行中的預購商品\n"
+                "`/low-stock [藝人] [門檻]` — 查詢低庫存商品（預設全部藝人、門檻 `50`）\n"
                 "`/vendors` — 查看所有藝人／品牌列表與支援的別名\n"
                 "`/status` — 查看商品資料庫更新時間與同步狀態"
             ),
@@ -885,6 +886,81 @@ def _register_commands(bot: FMSBot) -> None:
             color=discord.Color.blue(),
         )
         await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @bot.tree.command(name="low-stock", description="查詢目前低於指定門檻的低庫存商品")
+    @app_commands.describe(
+        vendor="可選：篩選特定藝人／品牌或別名（預設全部）",
+        threshold="庫存門檻（預設 50）",
+    )
+    @app_commands.autocomplete(vendor=vendor_autocomplete)
+    async def low_stock_cmd(
+        interaction: discord.Interaction,
+        vendor: str | None = None,
+        threshold: app_commands.Range[int, 1, 10000] = 50,
+    ) -> None:
+        vendor_clean = vendor.strip() if vendor else None
+        if vendor_clean and vendor_clean.casefold() == "all":
+            vendor_clean = None
+        display_vendor = resolve_vendor_alias(vendor_clean) if vendor_clean else None
+
+        rows, total = bot.catalog.list_low_stock(
+            vendor=vendor_clean, threshold=threshold, limit=25
+        )
+        if not rows:
+            scope = f"「{display_vendor}」" if display_vendor else "全站"
+            await interaction.response.send_message(
+                f"目前{scope}沒有庫存 ≤ `{threshold}` 的商品。",
+                ephemeral=True,
+            )
+            return
+
+        lines: list[str] = []
+        for item, var in rows:
+            var_suffix = f" / {var.name}" if var.name else ""
+            lines.append(
+                f"• [{item.title}]({item.link})（{item.vendor}{var_suffix}）— 剩餘 **{var.quantity}** 件"
+            )
+
+        title_scope = f"（{display_vendor}）" if display_vendor else "（全部）"
+        color = discord.Color.from_rgb(235, 69, 45) if threshold <= 10 else discord.Color.gold()
+
+        embeds: list[discord.Embed] = []
+        buf: list[str] = []
+        buf_len = 0
+        for line in lines:
+            if buf and buf_len + len(line) + 1 > 3800:
+                embeds.append(
+                    discord.Embed(
+                        title=f"⚠️ 低庫存商品 ≤ {threshold}{title_scope}"
+                        if not embeds
+                        else None,
+                        description="\n".join(buf),
+                        color=color,
+                    )
+                )
+                buf = []
+                buf_len = 0
+            buf.append(line)
+            buf_len += len(line) + 1
+        if buf:
+            embeds.append(
+                discord.Embed(
+                    title=f"⚠️ 低庫存商品 ≤ {threshold}{title_scope}"
+                    if not embeds
+                    else None,
+                    description="\n".join(buf),
+                    color=color,
+                )
+            )
+
+        if total > len(rows):
+            embeds[-1].set_footer(
+                text=f"依庫存由少到多顯示前 {len(rows)} 筆（共 {total} 筆符合）"
+            )
+        else:
+            embeds[-1].set_footer(text=f"共 {total} 筆符合（依庫存由少到多排序）")
+
+        await interaction.response.send_message(embeds=embeds, ephemeral=True)
 
     # --- Personal Preorder Subscriptions ---
 

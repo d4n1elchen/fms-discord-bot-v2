@@ -347,6 +347,68 @@ class CatalogReader:
             vmap = self._fetch_variants_by_item(conn, ids)
             return [self._row_to_item(r, tuple(vmap.get(int(r["id"]), []))) for r in rows]
 
+    def list_low_stock(
+        self,
+        *,
+        vendor: str | None = None,
+        threshold: int = 50,
+        limit: int = 25,
+    ) -> tuple[list[tuple[CatalogItem, CatalogVariant]], int]:
+        """Return (rows[:limit], total_count) of available variants with 0 < quantity <= threshold."""
+        if not self.exists():
+            return [], 0
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    i.id AS i_id, i.title, i.vendor, i.link, i.product_type,
+                    i.image_url, i.published_at, i.preorder_start, i.preorder_end,
+                    v.id AS v_id, v.name AS v_name, v.price AS v_price,
+                    v.available AS v_available, v.quantity AS v_quantity
+                FROM variants v
+                JOIN items i ON i.id = v.item_id
+                WHERE i.is_active = 1
+                  AND v.is_active = 1
+                  AND v.available = 1
+                  AND v.quantity > 0
+                  AND v.quantity <= ?
+                ORDER BY v.quantity ASC, i.published_at DESC
+                """,
+                (int(threshold),),
+            ).fetchall()
+
+        vendor_filter = vendor.strip() if vendor else ""
+        if vendor_filter.casefold() == "all":
+            vendor_filter = ""
+
+        matched: list[tuple[CatalogItem, CatalogVariant]] = []
+        for r in rows:
+            item_vendor = str(r["vendor"])
+            if vendor_filter and not vendor_matches(vendor_filter, item_vendor):
+                continue
+            item = CatalogItem(
+                id=int(r["i_id"]),
+                title=str(r["title"]),
+                vendor=item_vendor,
+                link=str(r["link"]),
+                product_type=str(r["product_type"]),
+                image_url=r["image_url"],
+                published_at=_parse_iso(r["published_at"]) or datetime.now(timezone.utc),
+                preorder_start=_parse_iso(r["preorder_start"]),
+                preorder_end=_parse_iso(r["preorder_end"]),
+            )
+            variant = CatalogVariant(
+                id=int(r["v_id"]),
+                item_id=item.id,
+                name=str(r["v_name"]),
+                price=str(r["v_price"]),
+                available=bool(r["v_available"]),
+                quantity=int(r["v_quantity"]),
+            )
+            matched.append((item, variant))
+
+        return matched[:limit], len(matched)
+
     def list_vendors_with_counts(self) -> list[tuple[str, int]]:
         if not self.exists():
             return []
