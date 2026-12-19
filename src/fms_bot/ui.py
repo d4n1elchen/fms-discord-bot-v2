@@ -235,3 +235,141 @@ def build_item_subscribe_view(item_id: int) -> discord.ui.View:
     view = discord.ui.View(timeout=None)
     view.add_item(SubscribeItemButton(item_id))
     return view
+
+
+class ApproveChannelButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"fms:ch_approve:(?P<channel_id>[0-9]+)",
+):
+    """Persistent owner-only button to approve a pending channel setup request."""
+
+    def __init__(self, channel_id: int):
+        super().__init__(
+            discord.ui.Button(
+                label="✅ 核准啟用",
+                style=discord.ButtonStyle.success,
+                custom_id=f"fms:ch_approve:{channel_id}",
+            )
+        )
+        self.channel_id = channel_id
+
+    @classmethod
+    async def from_custom_id(
+        cls,
+        interaction: discord.Interaction,
+        item: discord.ui.Button,
+        match: re.Match[str],
+    ) -> ApproveChannelButton:
+        return cls(int(match["channel_id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        bot = interaction.client
+        if not await bot.is_owner(interaction.user):  # type: ignore[attr-defined]
+            await interaction.response.send_message("❌ 僅限 Bot 擁有者審核。", ephemeral=True)
+            return
+
+        state_db: BotStateDB = bot.state_db  # type: ignore[attr-defined]
+        req = state_db.get_pending_channel_request(self.channel_id)
+        if req is None:
+            await interaction.response.edit_message(
+                content="ℹ️ 此申請已處理過或不存在。", view=None
+            )
+            return
+
+        cfg = state_db.upsert_channel(
+            req.channel_id,
+            req.guild_id,
+            thresholds=req.low_stock_thresholds,
+        )
+        state_db.delete_pending_channel_request(req.channel_id)
+
+        t_str = ", ".join(str(t) for t in cfg.low_stock_thresholds)
+        embed = interaction.message.embeds[0] if interaction.message and interaction.message.embeds else None
+        if embed is not None:
+            embed.color = discord.Color.green()
+            embed.title = "✅ 已核准頻道通知申請"
+            await interaction.response.edit_message(embed=embed, view=None)
+        else:
+            await interaction.response.edit_message(
+                content=f"✅ 已核准 `{req.guild_name} / #{req.channel_name}`（門檻 `{t_str}`）",
+                view=None,
+            )
+
+        # Notify the approved channel (best-effort)
+        try:
+            channel = bot.get_channel(req.channel_id) or await bot.fetch_channel(req.channel_id)
+            if isinstance(channel, discord.abc.Messageable):
+                await channel.send(
+                    f"✅ Bot 擁有者已核准此頻道的商品變動通知！（低庫存分級門檻：`{t_str}`）\nかふかふ🌸"
+                )
+        except discord.HTTPException:
+            pass
+
+
+class RejectChannelButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"fms:ch_reject:(?P<channel_id>[0-9]+)",
+):
+    """Persistent owner-only button to reject a pending channel setup request."""
+
+    def __init__(self, channel_id: int):
+        super().__init__(
+            discord.ui.Button(
+                label="❌ 拒絕申請",
+                style=discord.ButtonStyle.danger,
+                custom_id=f"fms:ch_reject:{channel_id}",
+            )
+        )
+        self.channel_id = channel_id
+
+    @classmethod
+    async def from_custom_id(
+        cls,
+        interaction: discord.Interaction,
+        item: discord.ui.Button,
+        match: re.Match[str],
+    ) -> RejectChannelButton:
+        return cls(int(match["channel_id"]))
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        bot = interaction.client
+        if not await bot.is_owner(interaction.user):  # type: ignore[attr-defined]
+            await interaction.response.send_message("❌ 僅限 Bot 擁有者審核。", ephemeral=True)
+            return
+
+        state_db: BotStateDB = bot.state_db  # type: ignore[attr-defined]
+        req = state_db.get_pending_channel_request(self.channel_id)
+        if req is None:
+            await interaction.response.edit_message(
+                content="ℹ️ 此申請已處理過或不存在。", view=None
+            )
+            return
+
+        state_db.delete_pending_channel_request(req.channel_id)
+
+        embed = interaction.message.embeds[0] if interaction.message and interaction.message.embeds else None
+        if embed is not None:
+            embed.color = discord.Color.red()
+            embed.title = "❌ 已拒絕頻道通知申請"
+            await interaction.response.edit_message(embed=embed, view=None)
+        else:
+            await interaction.response.edit_message(
+                content=f"❌ 已拒絕 `{req.guild_name} / #{req.channel_name}` 的申請。",
+                view=None,
+            )
+
+        # Notify applicant via DM (best-effort)
+        try:
+            user = bot.get_user(req.requester_id) or await bot.fetch_user(req.requester_id)
+            await user.send(
+                f"很抱歉，你在 `{req.guild_name}` / `#{req.channel_name}` 提交的商品通知啟用申請未獲核准；如有需要可直接私訊聯絡 Bot 擁有者。"
+            )
+        except discord.HTTPException:
+            pass
+
+
+def build_channel_approval_view(channel_id: int) -> discord.ui.View:
+    view = discord.ui.View(timeout=None)
+    view.add_item(ApproveChannelButton(channel_id))
+    view.add_item(RejectChannelButton(channel_id))
+    return view

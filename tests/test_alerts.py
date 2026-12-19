@@ -252,6 +252,28 @@ class PreorderReminderTests(unittest.TestCase):
         )
         self.assertEqual(d.action, "alert_recovered")
 
+    def test_subscription_stats_and_pending_channel_requests(self) -> None:
+        self.state_db.add_subscription(10, "all", "*")
+        self.state_db.add_subscription(10, "vendor", "花譜")
+        self.state_db.add_subscription(20, "item", "123")
+        users, total = self.state_db.get_subscription_stats()
+        self.assertEqual(users, 2)
+        self.assertEqual(total, 3)
+
+        req = self.state_db.upsert_pending_channel_request(
+            channel_id=555,
+            guild_id=999,
+            guild_name="TestGuild",
+            channel_name="alerts",
+            requester_id=777,
+            requester_name="alice",
+            thresholds=(50, 10),
+        )
+        self.assertEqual(req.channel_id, 555)
+        self.assertEqual(len(self.state_db.list_pending_channel_requests()), 1)
+        self.assertTrue(self.state_db.delete_pending_channel_request(555))
+        self.assertEqual(len(self.state_db.list_pending_channel_requests()), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

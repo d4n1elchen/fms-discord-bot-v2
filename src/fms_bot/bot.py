@@ -21,7 +21,10 @@ from .state_db import (
     normalize_thresholds,
 )
 from .ui import (
+    ApproveChannelButton,
+    RejectChannelButton,
     SubscribeItemButton,
+    build_channel_approval_view,
     build_grouped_preorder_dm_batches,
     build_item_subscribe_view,
     build_low_stock_embed,
@@ -80,7 +83,9 @@ class FMSBot(commands.Bot):
         return owners
 
     async def setup_hook(self) -> None:
-        self.add_dynamic_items(SubscribeItemButton)
+        self.add_dynamic_items(
+            SubscribeItemButton, ApproveChannelButton, RejectChannelButton
+        )
         _register_commands(self)
 
         if self.test_guild_id is not None:
@@ -607,6 +612,51 @@ def _register_commands(bot: FMSBot) -> None:
         embed.add_field(name="規格總數", value=str(status.active_variants), inline=True)
         embed.add_field(name="進行中預購", value=str(status.active_preorders), inline=True)
 
+        # Owner-only DM summary: subscriber count + configured channels
+        if interaction.guild is None and await bot.is_owner(interaction.user):
+            user_cnt, sub_cnt = bot.state_db.get_subscription_stats()
+            embed.add_field(
+                name="👤 個人預購訂閱人數",
+                value=f"{user_cnt} 人（共 {sub_cnt} 筆訂閱）",
+                inline=False,
+            )
+
+            channels = bot.state_db.list_channels()
+            if channels:
+                ch_lines = []
+                for cfg in channels:
+                    guild = bot.get_guild(cfg.guild_id)
+                    ch = bot.get_channel(cfg.channel_id)
+                    g_name = guild.name if guild else f"Guild {cfg.guild_id}"
+                    c_name = f"#{getattr(ch, 'name', cfg.channel_id)}"
+                    t_str = ",".join(str(t) for t in cfg.low_stock_thresholds)
+                    ch_lines.append(
+                        f"• **{g_name}** / `{c_name}` (`{cfg.channel_id}`) — 門檻 `{t_str}`"
+                    )
+                embed.add_field(
+                    name=f"📢 已設定通知頻道（{len(channels)} 個）",
+                    value="\n".join(ch_lines)[:1024],
+                    inline=False,
+                )
+            else:
+                embed.add_field(
+                    name="📢 已設定通知頻道（0 個）",
+                    value="目前尚未設定任何通知頻道",
+                    inline=False,
+                )
+
+            pending = bot.state_db.list_pending_channel_requests()
+            if pending:
+                p_lines = [
+                    f"• **{r.guild_name}** / `#{r.channel_name}` (`{r.channel_id}`) — 申請人 `{r.requester_name}`"
+                    for r in pending
+                ]
+                embed.add_field(
+                    name=f"⏳ 待審核頻道申請（{len(pending)} 筆）",
+                    value="\n".join(p_lines)[:1024],
+                    inline=False,
+                )
+
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
     async def item_autocomplete(
@@ -884,14 +934,68 @@ def _register_commands(bot: FMSBot) -> None:
             )
             return
 
-        cfg = bot.state_db.upsert_channel(
-            interaction.channel_id,
-            interaction.guild_id,
+        is_owner = await bot.is_owner(interaction.user)
+        existing = bot.state_db.get_channel(interaction.channel_id)
+
+        if is_owner or existing is not None:
+            cfg = bot.state_db.upsert_channel(
+                interaction.channel_id,
+                interaction.guild_id,
+                thresholds=parsed,
+            )
+            bot.state_db.delete_pending_channel_request(interaction.channel_id)
+            await interaction.response.send_message(
+                f"✅ 已在此頻道啟用通知！\n"
+                f"• 低庫存分級門檻：`{', '.join(str(t) for t in cfg.low_stock_thresholds)}`",
+                ephemeral=True,
+            )
+            return
+
+        # Non-owner channel admin requesting a new channel -> require owner approval
+        guild_name = interaction.guild.name if interaction.guild else str(interaction.guild_id)
+        channel_name = getattr(interaction.channel, "name", str(interaction.channel_id))
+        requester_name = str(interaction.user)
+
+        req = bot.state_db.upsert_pending_channel_request(
+            channel_id=interaction.channel_id,
+            guild_id=interaction.guild_id,
+            guild_name=guild_name,
+            channel_name=channel_name,
+            requester_id=interaction.user.id,
+            requester_name=requester_name,
             thresholds=parsed,
         )
+
+        owners = await bot._get_owner_users()
+        t_str = ", ".join(str(t) for t in req.low_stock_thresholds)
+        review_embed = discord.Embed(
+            title="📩 新的頻道通知啟用申請",
+            color=discord.Color.gold(),
+        )
+        review_embed.add_field(name="伺服器", value=f"{guild_name} (`{req.guild_id}`)", inline=False)
+        review_embed.add_field(name="頻道", value=f"#{channel_name} (`{req.channel_id}`)", inline=False)
+        review_embed.add_field(
+            name="申請人",
+            value=f"<@{req.requester_id}> (`{requester_name}`)",
+            inline=True,
+        )
+        review_embed.add_field(name="申請門檻", value=f"`{t_str}`", inline=True)
+
+        view = build_channel_approval_view(req.channel_id)
+        for owner in owners:
+            try:
+                await owner.send(embed=review_embed, view=view)
+            except discord.HTTPException as exc:
+                log.warning("Failed sending channel approval DM to owner %d: %s", owner.id, exc)
+
+        owner_contact = (
+            " 或直接私訊聯絡 " + " / ".join(f"<@{o.id}>" for o in owners)
+            if owners
+            else "，或直接私訊聯絡 Bot 擁有者"
+        )
         await interaction.response.send_message(
-            f"✅ 已在此頻道啟用通知！\n"
-            f"• 低庫存分級門檻：`{', '.join(str(t) for t in cfg.low_stock_thresholds)}`",
+            f"📨 已送出此頻道的通知啟用申請！\n"
+            f"請等待 Bot 擁有者審核通過{owner_contact}。",
             ephemeral=True,
         )
 

@@ -67,6 +67,17 @@ CREATE TABLE IF NOT EXISTS preorder_alerts_sent (
     PRIMARY KEY (user_id, item_id, days_before)
 );
 
+CREATE TABLE IF NOT EXISTS pending_channel_requests (
+    channel_id INTEGER PRIMARY KEY,
+    guild_id INTEGER NOT NULL,
+    guild_name TEXT NOT NULL,
+    channel_name TEXT NOT NULL,
+    requester_id INTEGER NOT NULL,
+    requester_name TEXT NOT NULL,
+    low_stock_thresholds TEXT NOT NULL DEFAULT '[50, 10]',
+    requested_at TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_subs_type_target ON user_subscriptions(sub_type, target);
 """
 
@@ -109,6 +120,18 @@ class UserSubscription:
     user_id: int
     sub_type: str  # 'item' | 'vendor' | 'all'
     target: str    # str(item_id) | vendor_name | '*'
+
+
+@dataclass(frozen=True)
+class PendingChannelRequest:
+    channel_id: int
+    guild_id: int
+    guild_name: str
+    channel_name: str
+    requester_id: int
+    requester_name: str
+    low_stock_thresholds: tuple[int, ...]
+    requested_at: str
 
 
 class BotStateDB:
@@ -436,3 +459,100 @@ class BotStateDB:
                 """,
                 (user_id, item_id, days_before, _now_iso()),
             )
+
+    # --- Subscription stats ---
+
+    def get_subscription_stats(self) -> tuple[int, int]:
+        """Return (unique_subscriber_count, total_subscription_count)."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(DISTINCT user_id) AS users, COUNT(*) AS total FROM user_subscriptions"
+            ).fetchone()
+        return int(row["users"]), int(row["total"])
+
+    # --- Pending channel approval requests ---
+
+    def _row_to_pending(self, r: sqlite3.Row) -> PendingChannelRequest:
+        return PendingChannelRequest(
+            channel_id=int(r["channel_id"]),
+            guild_id=int(r["guild_id"]),
+            guild_name=str(r["guild_name"]),
+            channel_name=str(r["channel_name"]),
+            requester_id=int(r["requester_id"]),
+            requester_name=str(r["requester_name"]),
+            low_stock_thresholds=normalize_thresholds(
+                json.loads(r["low_stock_thresholds"])
+            ),
+            requested_at=str(r["requested_at"]),
+        )
+
+    def upsert_pending_channel_request(
+        self,
+        *,
+        channel_id: int,
+        guild_id: int,
+        guild_name: str,
+        channel_name: str,
+        requester_id: int,
+        requester_name: str,
+        thresholds: tuple[int, ...] = DEFAULT_THRESHOLDS,
+    ) -> PendingChannelRequest:
+        norm_t = normalize_thresholds(thresholds)
+        now_iso = _now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO pending_channel_requests (
+                    channel_id, guild_id, guild_name, channel_name,
+                    requester_id, requester_name, low_stock_thresholds, requested_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(channel_id) DO UPDATE SET
+                    guild_id = excluded.guild_id,
+                    guild_name = excluded.guild_name,
+                    channel_name = excluded.channel_name,
+                    requester_id = excluded.requester_id,
+                    requester_name = excluded.requester_name,
+                    low_stock_thresholds = excluded.low_stock_thresholds,
+                    requested_at = excluded.requested_at
+                """,
+                (
+                    channel_id,
+                    guild_id,
+                    guild_name,
+                    channel_name,
+                    requester_id,
+                    requester_name,
+                    json.dumps(list(norm_t)),
+                    now_iso,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM pending_channel_requests WHERE channel_id = ?",
+                (channel_id,),
+            ).fetchone()
+        return self._row_to_pending(row)
+
+    def get_pending_channel_request(
+        self, channel_id: int
+    ) -> PendingChannelRequest | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM pending_channel_requests WHERE channel_id = ?",
+                (channel_id,),
+            ).fetchone()
+        return self._row_to_pending(row) if row else None
+
+    def list_pending_channel_requests(self) -> list[PendingChannelRequest]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM pending_channel_requests ORDER BY requested_at ASC"
+            ).fetchall()
+        return [self._row_to_pending(r) for r in rows]
+
+    def delete_pending_channel_request(self, channel_id: int) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM pending_channel_requests WHERE channel_id = ?",
+                (channel_id,),
+            )
+            return cur.rowcount > 0
