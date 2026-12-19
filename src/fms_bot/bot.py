@@ -17,13 +17,14 @@ from .state_db import (
 )
 from .ui import (
     SubscribeItemButton,
+    build_grouped_preorder_dm_batches,
     build_item_subscribe_view,
     build_low_stock_embed,
     build_new_item_embed,
-    build_preorder_dm_embed,
     build_restock_embed,
     build_sold_out_embed,
     format_discord_time,
+    preorder_end_key,
     variant_label,
 )
 
@@ -212,25 +213,45 @@ class FMSBot(commands.Bot):
             preorder_items=preorders,
             state_db=self.state_db,
         )
+        if not due_alerts:
+            return
+
+        # Merge alerts expiring at the exact same timestamp per (user, days_before)
+        grouped: dict[tuple[int, int, str], list] = {}
         for alert in due_alerts:
+            end_key = (
+                preorder_end_key(alert.item.preorder_end)
+                if alert.item.preorder_end
+                else "unknown"
+            )
+            grouped.setdefault((alert.user_id, alert.days_before, end_key), []).append(
+                alert
+            )
+
+        for (user_id, days_before, _end_key), alerts in grouped.items():
+            items = [a.item for a in alerts]
+            batches = build_grouped_preorder_dm_batches(items, days_before)
             try:
-                user = self.get_user(alert.user_id) or await self.fetch_user(alert.user_id)
-                embed = build_preorder_dm_embed(alert.item, alert.days_before)
-                await user.send(embed=embed)
-                self.state_db.mark_preorder_alert_sent(
-                    alert.user_id, alert.item.id, alert.days_before
-                )
-                await asyncio.sleep(0.5)
+                user = self.get_user(user_id) or await self.fetch_user(user_id)
+                for header, embeds in batches:
+                    await user.send(content=header, embeds=embeds)
+                    await asyncio.sleep(0.5)
+                for alert in alerts:
+                    self.state_db.mark_preorder_alert_sent(
+                        alert.user_id, alert.item.id, alert.days_before
+                    )
             except discord.Forbidden:
                 log.warning(
-                    "Cannot DM user %d (DMs disabled); marking alert sent to avoid retry spam",
-                    alert.user_id,
+                    "Cannot DM user %d (DMs disabled); marking %d alerts sent to avoid retry spam",
+                    user_id,
+                    len(alerts),
                 )
-                self.state_db.mark_preorder_alert_sent(
-                    alert.user_id, alert.item.id, alert.days_before
-                )
+                for alert in alerts:
+                    self.state_db.mark_preorder_alert_sent(
+                        alert.user_id, alert.item.id, alert.days_before
+                    )
             except discord.HTTPException as exc:
-                log.warning("Failed sending DM to user %d: %s", alert.user_id, exc)
+                log.warning("Failed sending DM to user %d: %s", user_id, exc)
 
     @check_preorder_reminders.before_loop
     async def _before_preorder_reminders(self) -> None:

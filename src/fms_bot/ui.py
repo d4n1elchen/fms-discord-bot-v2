@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import datetime, timezone
+from typing import Sequence
 
 import discord
 
@@ -105,6 +106,11 @@ def build_low_stock_embed(
     return embed
 
 
+def preorder_end_key(dt: datetime) -> str:
+    """Group preorders by exact UTC end timestamp."""
+    return dt.astimezone(timezone.utc).isoformat()
+
+
 def build_preorder_dm_embed(item: CatalogItem, days_before: int) -> discord.Embed:
     end_str = format_discord_time(item.preorder_end) if item.preorder_end else "-"
     embed = discord.Embed(
@@ -117,6 +123,69 @@ def build_preorder_dm_embed(item: CatalogItem, days_before: int) -> discord.Embe
     if item.image_url:
         embed.set_thumbnail(url=item.image_url)
     return embed
+
+
+def build_grouped_preorder_dm_batches(
+    items: Sequence[CatalogItem],
+    days_before: int,
+    *,
+    items_per_embed: int = 8,
+    embeds_per_message: int = 10,
+) -> list[tuple[str, list[discord.Embed]]]:
+    """
+    Build merged DM message batches for preorder items expiring on the same day.
+    Returns a list of (content_header, embeds) tuples.
+    """
+    if not items:
+        return []
+
+    sorted_items = sorted(
+        items,
+        key=lambda it: (
+            it.preorder_end or datetime.max.replace(tzinfo=timezone.utc),
+            it.vendor,
+            it.title,
+        ),
+    )
+
+    unique_ends = {it.preorder_end for it in sorted_items if it.preorder_end is not None}
+    shared_end = next(iter(unique_ends)) if len(unique_ends) == 1 else None
+
+    batches: list[tuple[str, list[discord.Embed]]] = []
+    idx = 0
+    total = len(sorted_items)
+    while idx < total:
+        embeds: list[discord.Embed] = []
+        batch_count = 0
+        while len(embeds) < embeds_per_message and idx < total:
+            chunk = sorted_items[idx : idx + items_per_embed]
+            lines = []
+            for it in chunk:
+                if shared_end is not None or it.preorder_end is None:
+                    lines.append(f"• [{it.title}]({it.link})（{it.vendor}）")
+                else:
+                    lines.append(
+                        f"• [{it.title}]({it.link})（{it.vendor}）— {format_discord_time(it.preorder_end)}"
+                    )
+
+            desc = "\n".join(lines)
+            if shared_end is not None and len(embeds) == 0:
+                desc = f"截止時間：{format_discord_time(shared_end)}\n\n{desc}"
+
+            embed = discord.Embed(
+                description=desc[:4096],
+                color=discord.Color.blue(),
+            )
+            if len(embeds) == 0 and chunk[0].image_url:
+                embed.set_thumbnail(url=chunk[0].image_url)
+            embeds.append(embed)
+            batch_count += len(chunk)
+            idx += len(chunk)
+
+        header = f"### ⏰ 預購即將截止（剩餘 ≤ {days_before} 天）— 以下 {batch_count} 件商品"
+        batches.append((header, embeds))
+
+    return batches
 
 
 class SubscribeItemButton(

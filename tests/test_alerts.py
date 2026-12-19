@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from fms_bot.alerts import evaluate_low_stock, find_due_preorder_reminders
 from fms_bot.catalog_reader import CatalogItem
 from fms_bot.state_db import BotStateDB
+from fms_bot.ui import build_grouped_preorder_dm_batches, preorder_end_key
 
 
 class LowStockTests(unittest.TestCase):
@@ -138,6 +139,20 @@ class PreorderReminderTests(unittest.TestCase):
         )
         self.assertEqual(len(due_1d), 1)
         self.assertEqual(due_1d[0].days_before, 1)
+
+    def test_grouped_preorder_dm_batches_same_end_time(self) -> None:
+        end_dt_1 = datetime(2026, 12, 28, 4, 0, tzinfo=timezone.utc)
+        end_dt_2 = datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc)
+        self.assertNotEqual(preorder_end_key(end_dt_1), preorder_end_key(end_dt_2))
+        items = [self._make_preorder_item(i, "梓川", end_dt_1) for i in range(1, 12)]
+        batches = build_grouped_preorder_dm_batches(
+            items, days_before=7, items_per_embed=8, embeds_per_message=10
+        )
+        # 11 items -> 1 DM message with 2 embeds (8 + 3)
+        self.assertEqual(len(batches), 1)
+        header, embeds = batches[0]
+        self.assertIn("11 件商品", header)
+        self.assertEqual(len(embeds), 2)
 
 
 if __name__ == "__main__":
