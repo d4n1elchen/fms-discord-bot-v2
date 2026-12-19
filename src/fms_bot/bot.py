@@ -70,6 +70,33 @@ class FMSBot(commands.Bot):
     async def on_ready(self) -> None:
         log.info("Logged in as %s (ID: %s)", self.user, self.user.id if self.user else "?")
 
+    async def on_message(self, message: discord.Message) -> None:
+        if message.author.bot or self.user is None:
+            return
+        if self.user not in message.mentions:
+            return
+
+        lines = [
+            "嗨！我是 **FindMeStore 通知小幫手**，可以幫你追蹤 FindMeStore 的商品動態：",
+            "• 🔍 **查詢商品**：`/search` 查商品與庫存、`/preorders` 看進行中預購、`/vendors` 看藝人與別名、`/status` 看資料庫更新狀態",
+            "• 📢 **頻道通知**：新上架、完售、補貨，以及可自訂門檻的分級低庫存警告（預設 `50, 10`）",
+            "• 🔔 **個人預購私訊提醒**：用 `/subscribe` 訂閱單一商品、藝人（含別名與聯名）或全部預購，截止前自動 DM 提醒",
+            "• 📖 輸入 `/help` 可查看完整指令說明",
+        ]
+
+        if message.guild is not None and self.state_db.get_channel(message.channel.id) is None:
+            lines.append(
+                "\n💡 **這個頻道目前尚未啟用通知喔！**\n"
+                "有「管理頻道」權限的成員可以輸入 `/channel setup`（或自訂門檻 `/channel setup thresholds:50,10`）開啟通知。"
+            )
+
+        lines.append("\nかふかふ🌸")
+
+        try:
+            await message.reply("\n".join(lines), mention_author=False)
+        except discord.HTTPException as exc:
+            log.warning("Failed replying to mention in channel %d: %s", message.channel.id, exc)
+
     @tasks.loop(seconds=60)
     async def poll_catalog_events(self) -> None:
         if not self.catalog.exists():
