@@ -364,6 +364,7 @@ class FMSBot(commands.Bot):
                                     variant,
                                     decision.triggered_threshold,
                                     event.old_quantity,
+                                    thresholds=ch_cfg.low_stock_thresholds,
                                 )
                                 sent = await channel.send(embed=embed)
                                 self.state_db.upsert_tracked_message(
@@ -419,8 +420,18 @@ class FMSBot(commands.Bot):
                 v = self.catalog.get_variant(tracked.variant_id)
                 if v is not None:
                     if tracked.card_type == "low_stock" and tracked.threshold is not None:
+                        ch_cfg_for_edit = self.state_db.get_channel(channel_id)
                         updated_embed = build_low_stock_embed(
-                            item, v, tracked.threshold, None, stock_updated_at=now_utc
+                            item,
+                            v,
+                            tracked.threshold,
+                            None,
+                            thresholds=(
+                                ch_cfg_for_edit.low_stock_thresholds
+                                if ch_cfg_for_edit
+                                else None
+                            ),
+                            stock_updated_at=now_utc,
                         )
                     elif tracked.card_type == "restock":
                         updated_embed = build_restock_embed(

@@ -129,18 +129,34 @@ def build_restock_embed(
     return _apply_stock_updated_footer(embed, stock_updated_at)
 
 
+def _low_stock_style(
+    threshold: int, thresholds: Sequence[int] | None = None
+) -> tuple[str, discord.Color]:
+    """Return (title_prefix, embed_color) scaled by severity tier."""
+    sorted_t = sorted({int(t) for t in (thresholds or ()) if int(t) > 0}, reverse=True)
+    if len(sorted_t) >= 2 and threshold <= sorted_t[-1]:
+        return f"🔥 庫存告急（≤ {threshold}）", discord.Color.from_rgb(235, 69, 45)
+    if len(sorted_t) >= 3 and threshold < sorted_t[0]:
+        return f"⚠️ 低庫存警告（≤ {threshold}）", discord.Color.orange()
+    if not sorted_t and threshold <= 10:
+        return f"🔥 庫存告急（≤ {threshold}）", discord.Color.from_rgb(235, 69, 45)
+    return f"⚠️ 低庫存警告（≤ {threshold}）", discord.Color.gold()
+
+
 def build_low_stock_embed(
     item: CatalogItem,
     variant: CatalogVariant,
     threshold: int,
     old_quantity: int | None,
     *,
+    thresholds: Sequence[int] | None = None,
     stock_updated_at: datetime | None = None,
 ) -> discord.Embed:
+    prefix, color = _low_stock_style(threshold, thresholds)
     embed = discord.Embed(
-        title=f"⚠️ 低庫存警告（≤ {threshold}）：{item.title}",
+        title=f"{prefix}：{item.title}",
         url=item.link,
-        color=discord.Color.orange(),
+        color=color,
     )
     embed.add_field(name="藝人 / 品牌", value=item.vendor, inline=True)
     embed.add_field(name="規格", value=variant_label(variant), inline=True)
