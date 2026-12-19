@@ -1,0 +1,150 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Sequence
+
+from .catalog_reader import CatalogItem
+from .state_db import BotStateDB
+
+
+@dataclass(frozen=True)
+class LowStockDecision:
+    should_alert: bool
+    triggered_threshold: int | None
+    new_state_threshold: int | None  # None means clear state
+
+
+def evaluate_low_stock(
+    *,
+    available: bool,
+    quantity: int,
+    thresholds: Sequence[int],
+    last_alerted_threshold: int | None,
+    is_restock_event: bool = False,
+) -> LowStockDecision:
+    """
+    Evaluate tiered low-stock alerting rules for a single (channel, variant).
+
+    - Untracked/unlimited stock (available=True and quantity <= 0) never alerts.
+    - When quantity drops to/below a threshold tighter than last_alerted_threshold,
+      fires an alert for the tightest breached threshold.
+    - When quantity rises above a previously alerted tier (e.g. restock), adjusts
+      or clears state so future drops will alert again, without firing a low-stock
+      alert during the upward movement.
+    - On a restock event, records the current breached tier without firing a
+      duplicate low-stock alert alongside the restock message.
+    """
+    norm_thresholds = sorted({int(t) for t in thresholds if int(t) > 0}, reverse=True)
+    if not norm_thresholds:
+        return LowStockDecision(False, None, None)
+
+    if not available:
+        # Sold out: clear low-stock state
+        return LowStockDecision(False, None, None)
+
+    if quantity <= 0:
+        # Untracked / unlimited Shopify inventory sentinel (-1 or 0 while available=True)
+        return LowStockDecision(False, None, last_alerted_threshold)
+
+    breached = [t for t in norm_thresholds if quantity <= t]
+    if not breached:
+        # Above all thresholds -> fully reset state
+        return LowStockDecision(False, None, None)
+
+    tightest = min(breached)
+
+    if is_restock_event:
+        return LowStockDecision(False, None, tightest)
+
+    if last_alerted_threshold is None or tightest < last_alerted_threshold:
+        return LowStockDecision(True, tightest, tightest)
+
+    if tightest > last_alerted_threshold:
+        # Quantity increased into a higher (less severe) tier -> relax state without alerting
+        return LowStockDecision(False, None, tightest)
+
+    return LowStockDecision(False, None, last_alerted_threshold)
+
+
+@dataclass(frozen=True)
+class DuePreorderAlert:
+    user_id: int
+    item: CatalogItem
+    days_before: int
+    timezone: str
+
+
+def find_due_preorder_reminders(
+    *,
+    preorder_items: Sequence[CatalogItem],
+    state_db: BotStateDB,
+    now: datetime | None = None,
+) -> list[DuePreorderAlert]:
+    """
+    Compute deduplicated personal preorder DM reminders due at `now`.
+
+    A user can match an item via 'item', 'vendor', or 'all' subscriptions.
+    For each (user, item), we pick the tightest remind_days window covering the
+    remaining time so users never receive a burst of 7d + 3d + 1d all at once.
+    """
+    now_utc = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    subs = state_db.list_all_subscriptions()
+    if not subs or not preorder_items:
+        return []
+
+    by_item: dict[str, set[int]] = {}
+    by_vendor: dict[str, set[int]] = {}
+    all_users: set[int] = set()
+
+    for sub in subs:
+        if sub.sub_type == "item":
+            by_item.setdefault(sub.target, set()).add(sub.user_id)
+        elif sub.sub_type == "vendor":
+            by_vendor.setdefault(sub.target, set()).add(sub.user_id)
+        elif sub.sub_type == "all":
+            all_users.add(sub.user_id)
+
+    prefs_cache = {}
+    due: list[DuePreorderAlert] = []
+
+    for item in preorder_items:
+        if not item.preorder_end:
+            continue
+        remaining = item.preorder_end - now_utc
+        if remaining <= timedelta(0):
+            continue
+
+        matched_users = (
+            set(all_users)
+            | by_item.get(str(item.id), set())
+            | by_vendor.get(item.vendor, set())
+        )
+        for user_id in sorted(matched_users):
+            prefs = prefs_cache.get(user_id)
+            if prefs is None:
+                prefs = state_db.get_user_prefs(user_id)
+                prefs_cache[user_id] = prefs
+
+            if not prefs.remind_days:
+                continue
+
+            # Find tightest window d such that remaining <= d days
+            covering = [d for d in prefs.remind_days if remaining <= timedelta(days=d)]
+            if not covering:
+                continue
+            tightest_day = min(covering)
+
+            if state_db.was_preorder_alert_sent(user_id, item.id, tightest_day):
+                continue
+
+            due.append(
+                DuePreorderAlert(
+                    user_id=user_id,
+                    item=item,
+                    days_before=tightest_day,
+                    timezone=prefs.timezone,
+                )
+            )
+
+    return due

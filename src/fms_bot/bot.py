@@ -1,0 +1,630 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+from pathlib import Path
+
+import discord
+import pytz
+from discord import app_commands
+from discord.ext import commands, tasks
+
+from .alerts import evaluate_low_stock, find_due_preorder_reminders
+from .catalog_reader import CatalogReader
+from .state_db import (
+    DEFAULT_REMIND_DAYS,
+    DEFAULT_THRESHOLDS,
+    DEFAULT_TIMEZONE,
+    BotStateDB,
+    normalize_remind_days,
+    normalize_thresholds,
+)
+from .ui import (
+    SubscribeItemButton,
+    build_item_subscribe_view,
+    build_low_stock_embed,
+    build_new_item_embed,
+    build_preorder_dm_embed,
+    build_restock_embed,
+    build_sold_out_embed,
+    format_local_time,
+    variant_label,
+)
+
+log = logging.getLogger("fms_bot")
+
+
+def _parse_int_csv(raw: str) -> tuple[int, ...]:
+    parts = [p.strip() for p in raw.replace(" ", ",").split(",") if p.strip()]
+    return tuple(int(p) for p in parts)
+
+
+class FMSBot(commands.Bot):
+    def __init__(
+        self,
+        *,
+        catalog_db: str | Path,
+        bot_db: str | Path,
+        test_guild_id: int | None = None,
+    ):
+        intents = discord.Intents.default()
+        super().__init__(command_prefix="!", intents=intents)
+        self.catalog = CatalogReader(catalog_db)
+        self.state_db = BotStateDB(bot_db)
+        self.test_guild_id = test_guild_id
+
+    async def setup_hook(self) -> None:
+        self.add_dynamic_items(SubscribeItemButton)
+        _register_commands(self)
+
+        if self.test_guild_id is not None:
+            guild = discord.Object(id=self.test_guild_id)
+            self.tree.copy_global_to(guild=guild)
+            await self.tree.sync(guild=guild)
+            log.info("Synced slash commands to test guild %s", self.test_guild_id)
+        else:
+            await self.tree.sync()
+            log.info("Synced global slash commands")
+
+        self.poll_catalog_events.start()
+        self.check_preorder_reminders.start()
+
+    async def on_ready(self) -> None:
+        log.info("Logged in as %s (ID: %s)", self.user, self.user.id if self.user else "?")
+
+    @tasks.loop(seconds=60)
+    async def poll_catalog_events(self) -> None:
+        if not self.catalog.exists():
+            return
+
+        cursor = self.state_db.get_cursor("last_event_id")
+        if cursor is None:
+            latest = self.catalog.get_latest_event_id()
+            self.state_db.set_cursor(latest, "last_event_id")
+            log.info("Initialized event cursor to %d", latest)
+            return
+
+        events = self.catalog.fetch_events_after(cursor, limit=200)
+        if not events:
+            return
+
+        channels = self.state_db.list_channels()
+        for event in events:
+            item = self.catalog.get_item(event.item_id)
+            if not item:
+                self.state_db.set_cursor(event.id, "last_event_id")
+                continue
+
+            variant = (
+                self.catalog.get_variant(event.variant_id)
+                if event.variant_id is not None
+                else None
+            )
+
+            for ch_cfg in channels:
+                channel = self.get_channel(ch_cfg.channel_id)
+                if channel is None:
+                    try:
+                        channel = await self.fetch_channel(ch_cfg.channel_id)
+                    except discord.HTTPException:
+                        log.warning("Unable to fetch channel %d", ch_cfg.channel_id)
+                        continue
+                if not isinstance(channel, discord.abc.Messageable):
+                    continue
+
+                try:
+                    if event.event_type == "new_item" and ch_cfg.notify_new_item:
+                        embed = build_new_item_embed(item, ch_cfg.timezone)
+                        view = (
+                            build_item_subscribe_view(item.id)
+                            if item.preorder_end
+                            else None
+                        )
+                        if view is not None:
+                            await channel.send(embed=embed, view=view)
+                        else:
+                            await channel.send(embed=embed)
+
+                    elif event.event_type == "sold_out" and variant is not None:
+                        self.state_db.clear_low_stock_state(ch_cfg.channel_id, variant.id)
+                        if ch_cfg.notify_sold_out:
+                            await channel.send(embed=build_sold_out_embed(item, variant))
+
+                    elif event.event_type == "restock" and variant is not None:
+                        if ch_cfg.notify_restock:
+                            await channel.send(embed=build_restock_embed(item, variant))
+                        # Update low-stock state silently so we don't double-alert right after restock
+                        last_t = self.state_db.get_low_stock_state(
+                            ch_cfg.channel_id, variant.id
+                        )
+                        decision = evaluate_low_stock(
+                            available=variant.available,
+                            quantity=variant.quantity,
+                            thresholds=ch_cfg.low_stock_thresholds,
+                            last_alerted_threshold=last_t,
+                            is_restock_event=True,
+                        )
+                        if decision.new_state_threshold is None:
+                            self.state_db.clear_low_stock_state(
+                                ch_cfg.channel_id, variant.id
+                            )
+                        else:
+                            self.state_db.set_low_stock_state(
+                                ch_cfg.channel_id,
+                                variant.id,
+                                decision.new_state_threshold,
+                            )
+
+                    elif (
+                        event.event_type == "stock_change"
+                        and variant is not None
+                        and ch_cfg.notify_low_stock
+                    ):
+                        last_t = self.state_db.get_low_stock_state(
+                            ch_cfg.channel_id, variant.id
+                        )
+                        decision = evaluate_low_stock(
+                            available=variant.available,
+                            quantity=variant.quantity,
+                            thresholds=ch_cfg.low_stock_thresholds,
+                            last_alerted_threshold=last_t,
+                            is_restock_event=False,
+                        )
+                        if decision.new_state_threshold is None:
+                            self.state_db.clear_low_stock_state(
+                                ch_cfg.channel_id, variant.id
+                            )
+                        else:
+                            self.state_db.set_low_stock_state(
+                                ch_cfg.channel_id,
+                                variant.id,
+                                decision.new_state_threshold,
+                            )
+                        if (
+                            decision.should_alert
+                            and decision.triggered_threshold is not None
+                        ):
+                            embed = build_low_stock_embed(
+                                item,
+                                variant,
+                                decision.triggered_threshold,
+                                event.old_quantity,
+                            )
+                            await channel.send(embed=embed)
+                    await asyncio.sleep(0.5)
+                except discord.HTTPException as exc:
+                    log.warning(
+                        "Failed sending event %d to channel %d: %s",
+                        event.id,
+                        ch_cfg.channel_id,
+                        exc,
+                    )
+
+            self.state_db.set_cursor(event.id, "last_event_id")
+
+    @poll_catalog_events.before_loop
+    async def _before_poll_events(self) -> None:
+        await self.wait_until_ready()
+
+    @tasks.loop(minutes=5)
+    async def check_preorder_reminders(self) -> None:
+        if not self.catalog.exists():
+            return
+
+        preorders = self.catalog.list_active_preorders(limit=500)
+        due_alerts = find_due_preorder_reminders(
+            preorder_items=preorders,
+            state_db=self.state_db,
+        )
+        for alert in due_alerts:
+            try:
+                user = self.get_user(alert.user_id) or await self.fetch_user(alert.user_id)
+                embed = build_preorder_dm_embed(
+                    alert.item, alert.days_before, alert.timezone
+                )
+                await user.send(embed=embed)
+                self.state_db.mark_preorder_alert_sent(
+                    alert.user_id, alert.item.id, alert.days_before
+                )
+                await asyncio.sleep(0.5)
+            except discord.Forbidden:
+                log.warning(
+                    "Cannot DM user %d (DMs disabled); marking alert sent to avoid retry spam",
+                    alert.user_id,
+                )
+                self.state_db.mark_preorder_alert_sent(
+                    alert.user_id, alert.item.id, alert.days_before
+                )
+            except discord.HTTPException as exc:
+                log.warning("Failed sending DM to user %d: %s", alert.user_id, exc)
+
+    @check_preorder_reminders.before_loop
+    async def _before_preorder_reminders(self) -> None:
+        await self.wait_until_ready()
+
+
+def _register_commands(bot: FMSBot) -> None:
+    async def item_autocomplete(
+        interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        items = bot.catalog.search_items(current, preorder_only=True, limit=25)
+        if not items:
+            items = bot.catalog.search_items(current, preorder_only=False, limit=25)
+        return [
+            app_commands.Choice(name=f"{it.title[:80]} ({it.vendor})"[:100], value=str(it.id))
+            for it in items
+        ]
+
+    async def vendor_autocomplete(
+        interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        vendors = bot.catalog.list_vendors(current, limit=25)
+        return [app_commands.Choice(name=v[:100], value=v) for v in vendors]
+
+    @bot.tree.command(name="search", description="搜尋 FindMeStore 商品與庫存")
+    @app_commands.describe(query="商品名稱或藝人關鍵字")
+    async def search_cmd(interaction: discord.Interaction, query: str) -> None:
+        items = bot.catalog.search_items(query, limit=5)
+        if not items:
+            await interaction.response.send_message(
+                f"找不到符合「{query}」的商品。", ephemeral=True
+            )
+            return
+        prefs = bot.state_db.get_user_prefs(interaction.user.id)
+        embeds = []
+        for it in items:
+            embed = discord.Embed(title=it.title, url=it.link, color=discord.Color.blurple())
+            embed.add_field(name="藝人 / 品牌", value=it.vendor, inline=True)
+            if it.preorder_end:
+                embed.add_field(
+                    name="預購截止",
+                    value=format_local_time(it.preorder_end, prefs.timezone),
+                    inline=True,
+                )
+            lines = []
+            for v in it.variants[:6]:
+                st = (
+                    f"庫存 {v.quantity}"
+                    if (v.available and v.quantity > 0)
+                    else ("有貨" if v.available else "完售")
+                )
+                lines.append(f"• {variant_label(v)} — ¥{v.price}（{st}）")
+            if lines:
+                embed.add_field(name="規格", value="\n".join(lines), inline=False)
+            if it.image_url:
+                embed.set_thumbnail(url=it.image_url)
+            embeds.append(embed)
+
+        view = (
+            build_item_subscribe_view(items[0].id)
+            if len(items) == 1 and items[0].preorder_end
+            else None
+        )
+        if view is not None:
+            await interaction.response.send_message(embeds=embeds, view=view, ephemeral=True)
+        else:
+            await interaction.response.send_message(embeds=embeds, ephemeral=True)
+
+    @bot.tree.command(name="preorders", description="列出目前進行中的預購商品")
+    @app_commands.describe(vendor="可選：篩選特定藝人 / 品牌")
+    @app_commands.autocomplete(vendor=vendor_autocomplete)
+    async def preorders_cmd(
+        interaction: discord.Interaction, vendor: str | None = None
+    ) -> None:
+        items = bot.catalog.list_active_preorders(vendor=vendor, limit=15)
+        if not items:
+            await interaction.response.send_message(
+                "目前沒有進行中的預購商品。", ephemeral=True
+            )
+            return
+        prefs = bot.state_db.get_user_prefs(interaction.user.id)
+        lines = []
+        for it in items:
+            end_str = (
+                format_local_time(it.preorder_end, prefs.timezone)
+                if it.preorder_end
+                else "-"
+            )
+            lines.append(f"• [{it.title}]({it.link})（{it.vendor}）— 截止 `{end_str}`")
+        embed = discord.Embed(
+            title=f"📅 預購中商品{f'（{vendor}）' if vendor else ''}",
+            description="\n".join(lines)[:4000],
+            color=discord.Color.blue(),
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    # --- Personal Preorder Subscriptions ---
+
+    sub_group = app_commands.Group(name="subscribe", description="訂閱個人預購截止私訊提醒")
+
+    @sub_group.command(name="item", description="訂閱單一商品的預購截止提醒")
+    @app_commands.describe(item="選擇要訂閱的商品")
+    @app_commands.autocomplete(item=item_autocomplete)
+    async def sub_item_cmd(interaction: discord.Interaction, item: str) -> None:
+        try:
+            item_id = int(item)
+        except ValueError:
+            await interaction.response.send_message("請從自動完成清單中選擇商品。", ephemeral=True)
+            return
+        found = bot.catalog.get_item(item_id)
+        if not found:
+            await interaction.response.send_message("找不到該商品。", ephemeral=True)
+            return
+        added = bot.state_db.add_subscription(interaction.user.id, "item", str(item_id))
+        msg = (
+            f"✅ 已訂閱商品「{found.title}」的預購截止私訊提醒！"
+            if added
+            else f"ℹ️ 你已經訂閱過「{found.title}」了。"
+        )
+        await interaction.response.send_message(msg, ephemeral=True)
+
+    @sub_group.command(name="vendor", description="訂閱特定藝人 / 品牌的所有預購商品")
+    @app_commands.describe(vendor="藝人 / 品牌名稱")
+    @app_commands.autocomplete(vendor=vendor_autocomplete)
+    async def sub_vendor_cmd(interaction: discord.Interaction, vendor: str) -> None:
+        added = bot.state_db.add_subscription(interaction.user.id, "vendor", vendor)
+        msg = (
+            f"✅ 已訂閱「{vendor}」的所有預購截止私訊提醒！"
+            if added
+            else f"ℹ️ 你已經訂閱過「{vendor}」了。"
+        )
+        await interaction.response.send_message(msg, ephemeral=True)
+
+    @sub_group.command(name="all", description="訂閱全部預購商品的截止提醒")
+    async def sub_all_cmd(interaction: discord.Interaction) -> None:
+        added = bot.state_db.add_subscription(interaction.user.id, "all", "*")
+        msg = (
+            "✅ 已訂閱全部預購商品的截止私訊提醒！"
+            if added
+            else "ℹ️ 你已經訂閱「全部預購商品」了。"
+        )
+        await interaction.response.send_message(msg, ephemeral=True)
+
+    bot.tree.add_command(sub_group)
+
+    unsub_group = app_commands.Group(name="unsubscribe", description="取消個人預購截止私訊提醒")
+
+    @unsub_group.command(name="item", description="取消單一商品訂閱")
+    @app_commands.autocomplete(item=item_autocomplete)
+    async def unsub_item_cmd(interaction: discord.Interaction, item: str) -> None:
+        removed = bot.state_db.remove_subscription(interaction.user.id, "item", item.strip())
+        await interaction.response.send_message(
+            "🔕 已取消該商品訂閱。" if removed else "你尚未訂閱該商品。",
+            ephemeral=True,
+        )
+
+    @unsub_group.command(name="vendor", description="取消藝人 / 品牌訂閱")
+    @app_commands.autocomplete(vendor=vendor_autocomplete)
+    async def unsub_vendor_cmd(interaction: discord.Interaction, vendor: str) -> None:
+        removed = bot.state_db.remove_subscription(interaction.user.id, "vendor", vendor)
+        await interaction.response.send_message(
+            f"🔕 已取消「{vendor}」訂閱。" if removed else f"你尚未訂閱「{vendor}」。",
+            ephemeral=True,
+        )
+
+    @unsub_group.command(name="all", description="取消「全部預購商品」訂閱")
+    async def unsub_all_cmd(interaction: discord.Interaction) -> None:
+        removed = bot.state_db.remove_subscription(interaction.user.id, "all", "*")
+        await interaction.response.send_message(
+            "🔕 已取消「全部預購商品」訂閱。" if removed else "你尚未訂閱「全部預購商品」。",
+            ephemeral=True,
+        )
+
+    bot.tree.add_command(unsub_group)
+
+    @bot.tree.command(name="my-subscriptions", description="查看目前的個人預購訂閱與偏好設定")
+    async def my_subs_cmd(interaction: discord.Interaction) -> None:
+        prefs = bot.state_db.get_user_prefs(interaction.user.id)
+        subs = bot.state_db.list_user_subscriptions(interaction.user.id)
+        lines = []
+        for s in subs:
+            if s.sub_type == "all":
+                lines.append("• **全部預購商品**")
+            elif s.sub_type == "vendor":
+                lines.append(f"• 藝人 / 品牌：`{s.target}`")
+            elif s.sub_type == "item":
+                it = bot.catalog.get_item(int(s.target))
+                label = f"[{it.title}]({it.link})" if it else f"商品 ID `{s.target}`"
+                lines.append(f"• 單一商品：{label}")
+        embed = discord.Embed(title="🔔 我的預購提醒設定", color=discord.Color.blue())
+        embed.add_field(name="時區", value=f"`{prefs.timezone}`", inline=True)
+        embed.add_field(
+            name="提醒天數",
+            value=", ".join(f"{d}天前" for d in prefs.remind_days),
+            inline=True,
+        )
+        embed.add_field(
+            name="訂閱項目",
+            value="\n".join(lines) if lines else "目前沒有任何訂閱（使用 `/subscribe` 新增）",
+            inline=False,
+        )
+        await interaction.response.send_message(embed=embed, ephemeral=True)
+
+    @bot.tree.command(name="settings", description="設定個人時區與預購提醒天數")
+    @app_commands.describe(
+        timezone="IANA 時區，例如 Asia/Taipei、America/Los_Angeles、Asia/Tokyo",
+        remind_days="提前提醒天數（逗號分隔），例如 7,3,1",
+    )
+    async def settings_cmd(
+        interaction: discord.Interaction,
+        timezone: str | None = None,
+        remind_days: str | None = None,
+    ) -> None:
+        if timezone is not None:
+            try:
+                pytz.timezone(timezone)
+            except pytz.UnknownTimeZoneError:
+                await interaction.response.send_message(
+                    f"無效的時區 `{timezone}`，請使用例如 `Asia/Taipei` 或 `America/Los_Angeles`。",
+                    ephemeral=True,
+                )
+                return
+
+        parsed_days: tuple[int, ...] | None = None
+        if remind_days is not None:
+            try:
+                parsed_days = normalize_remind_days(_parse_int_csv(remind_days))
+                if not parsed_days:
+                    raise ValueError
+            except ValueError:
+                await interaction.response.send_message(
+                    "提醒天數格式錯誤，請輸入正整數並用逗號分隔，例如 `7,3,1`。",
+                    ephemeral=True,
+                )
+                return
+
+        prefs = bot.state_db.upsert_user_prefs(
+            interaction.user.id, timezone=timezone, remind_days=parsed_days
+        )
+        await interaction.response.send_message(
+            f"✅ 已更新個人設定：時區 `{prefs.timezone}`，提醒天數 `{','.join(str(d) for d in prefs.remind_days)}`。",
+            ephemeral=True,
+        )
+
+    # --- Server Channel Config (Manage Channels) ---
+
+    ch_group = app_commands.Group(
+        name="channel",
+        description="設定此頻道的上架 / 完售 / 低庫存通知",
+        guild_only=True,
+        default_permissions=discord.Permissions(manage_channels=True),
+    )
+
+    @ch_group.command(name="setup", description="啟用此頻道的商品變動通知")
+    @app_commands.describe(
+        timezone="時區（預設 Asia/Taipei）",
+        thresholds="低庫存分級門檻（逗號分隔，預設 50,10）",
+    )
+    async def ch_setup_cmd(
+        interaction: discord.Interaction,
+        timezone: str = DEFAULT_TIMEZONE,
+        thresholds: str = "50,10",
+    ) -> None:
+        assert interaction.guild_id is not None and interaction.channel_id is not None
+        try:
+            pytz.timezone(timezone)
+        except pytz.UnknownTimeZoneError:
+            await interaction.response.send_message(
+                f"無效的時區 `{timezone}`。", ephemeral=True
+            )
+            return
+        try:
+            parsed = normalize_thresholds(_parse_int_csv(thresholds))
+            if not parsed:
+                raise ValueError
+        except ValueError:
+            await interaction.response.send_message(
+                "門檻格式錯誤，請輸入正整數並用逗號分隔，例如 `50,10`。", ephemeral=True
+            )
+            return
+
+        cfg = bot.state_db.upsert_channel(
+            interaction.channel_id,
+            interaction.guild_id,
+            timezone=timezone,
+            thresholds=parsed,
+        )
+        await interaction.response.send_message(
+            f"✅ 已在此頻道啟用通知！\n"
+            f"• 時區：`{cfg.timezone}`\n"
+            f"• 低庫存分級門檻：`{', '.join(str(t) for t in cfg.low_stock_thresholds)}`",
+            ephemeral=True,
+        )
+
+    @ch_group.command(name="thresholds", description="修改此頻道的低庫存分級門檻")
+    @app_commands.describe(thresholds="低庫存門檻（逗號分隔），例如 50,10 或 100,30,5")
+    async def ch_thresholds_cmd(
+        interaction: discord.Interaction, thresholds: str
+    ) -> None:
+        assert interaction.guild_id is not None and interaction.channel_id is not None
+        current = bot.state_db.get_channel(interaction.channel_id)
+        if not current:
+            await interaction.response.send_message(
+                "此頻道尚未啟用通知，請先執行 `/channel setup`。", ephemeral=True
+            )
+            return
+        try:
+            parsed = normalize_thresholds(_parse_int_csv(thresholds))
+            if not parsed:
+                raise ValueError
+        except ValueError:
+            await interaction.response.send_message(
+                "門檻格式錯誤，請輸入正整數並用逗號分隔，例如 `50,10`。", ephemeral=True
+            )
+            return
+        cfg = bot.state_db.upsert_channel(
+            current.channel_id,
+            current.guild_id,
+            timezone=current.timezone,
+            thresholds=parsed,
+            notify_new_item=current.notify_new_item,
+            notify_sold_out=current.notify_sold_out,
+            notify_restock=current.notify_restock,
+            notify_low_stock=current.notify_low_stock,
+        )
+        await interaction.response.send_message(
+            f"✅ 已更新低庫存分級門檻為：`{', '.join(str(t) for t in cfg.low_stock_thresholds)}`",
+            ephemeral=True,
+        )
+
+    @ch_group.command(name="toggle", description="開關此頻道的各類通知")
+    async def ch_toggle_cmd(
+        interaction: discord.Interaction,
+        new_item: bool | None = None,
+        sold_out: bool | None = None,
+        restock: bool | None = None,
+        low_stock: bool | None = None,
+    ) -> None:
+        assert interaction.channel_id is not None
+        current = bot.state_db.get_channel(interaction.channel_id)
+        if not current:
+            await interaction.response.send_message(
+                "此頻道尚未啟用通知，請先執行 `/channel setup`。", ephemeral=True
+            )
+            return
+        cfg = bot.state_db.upsert_channel(
+            current.channel_id,
+            current.guild_id,
+            timezone=current.timezone,
+            thresholds=current.low_stock_thresholds,
+            notify_new_item=current.notify_new_item if new_item is None else new_item,
+            notify_sold_out=current.notify_sold_out if sold_out is None else sold_out,
+            notify_restock=current.notify_restock if restock is None else restock,
+            notify_low_stock=current.notify_low_stock if low_stock is None else low_stock,
+        )
+        await interaction.response.send_message(
+            f"✅ 已更新通知開關：\n"
+            f"• 新上架：{'開' if cfg.notify_new_item else '關'}\n"
+            f"• 完售：{'開' if cfg.notify_sold_out else '關'}\n"
+            f"• 補貨：{'開' if cfg.notify_restock else '關'}\n"
+            f"• 低庫存：{'開' if cfg.notify_low_stock else '關'}",
+            ephemeral=True,
+        )
+
+    @ch_group.command(name="status", description="查看此頻道目前的通知設定")
+    async def ch_status_cmd(interaction: discord.Interaction) -> None:
+        assert interaction.channel_id is not None
+        cfg = bot.state_db.get_channel(interaction.channel_id)
+        if not cfg:
+            await interaction.response.send_message(
+                "此頻道尚未啟用通知（可用 `/channel setup` 啟用）。", ephemeral=True
+            )
+            return
+        await interaction.response.send_message(
+            f"📢 **頻道通知設定**\n"
+            f"• 時區：`{cfg.timezone}`\n"
+            f"• 低庫存分級門檻：`{', '.join(str(t) for t in cfg.low_stock_thresholds)}`\n"
+            f"• 新上架：{'開' if cfg.notify_new_item else '關'} ｜ 完售：{'開' if cfg.notify_sold_out else '關'} ｜ 補貨：{'開' if cfg.notify_restock else '關'} ｜ 低庫存：{'開' if cfg.notify_low_stock else '關'}",
+            ephemeral=True,
+        )
+
+    @ch_group.command(name="remove", description="停用並移除此頻道的通知設定")
+    async def ch_remove_cmd(interaction: discord.Interaction) -> None:
+        assert interaction.channel_id is not None
+        removed = bot.state_db.remove_channel(interaction.channel_id)
+        await interaction.response.send_message(
+            "🗑️ 已停用此頻道的通知。" if removed else "此頻道原本就沒有啟用通知。",
+            ephemeral=True,
+        )
+
+    bot.tree.add_command(ch_group)

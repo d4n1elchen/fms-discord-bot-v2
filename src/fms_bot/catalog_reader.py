@@ -1,0 +1,266 @@
+from __future__ import annotations
+
+import sqlite3
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterator
+
+
+def _parse_iso(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    dt = datetime.fromisoformat(value)
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+@dataclass(frozen=True)
+class CatalogVariant:
+    id: int
+    item_id: int
+    name: str
+    price: str
+    available: bool
+    quantity: int
+
+
+@dataclass(frozen=True)
+class CatalogItem:
+    id: int
+    title: str
+    vendor: str
+    link: str
+    product_type: str
+    image_url: str | None
+    published_at: datetime
+    preorder_start: datetime | None
+    preorder_end: datetime | None
+    variants: tuple[CatalogVariant, ...] = ()
+
+
+@dataclass(frozen=True)
+class CatalogEvent:
+    id: int
+    sync_run_id: int
+    event_type: str
+    item_id: int
+    variant_id: int | None
+    old_available: bool | None
+    new_available: bool | None
+    old_quantity: int | None
+    new_quantity: int | None
+    created_at: datetime
+
+
+class CatalogReader:
+    """Read-only accessor for catalog.db produced by fms-sync."""
+
+    def __init__(self, db_path: str | Path):
+        self.db_path = Path(db_path)
+
+    def exists(self) -> bool:
+        return self.db_path.exists()
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        uri = f"file:{self.db_path.resolve().as_posix()}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=10.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA busy_timeout=5000;")
+            yield conn
+        finally:
+            conn.close()
+
+    def _row_to_item(
+        self, row: sqlite3.Row, variants: tuple[CatalogVariant, ...] = ()
+    ) -> CatalogItem:
+        return CatalogItem(
+            id=int(row["id"]),
+            title=str(row["title"]),
+            vendor=str(row["vendor"]),
+            link=str(row["link"]),
+            product_type=str(row["product_type"]),
+            image_url=row["image_url"],
+            published_at=_parse_iso(row["published_at"]) or datetime.now(timezone.utc),
+            preorder_start=_parse_iso(row["preorder_start"]),
+            preorder_end=_parse_iso(row["preorder_end"]),
+            variants=variants,
+        )
+
+    def _fetch_variants_by_item(
+        self, conn: sqlite3.Connection, item_ids: list[int]
+    ) -> dict[int, list[CatalogVariant]]:
+        if not item_ids:
+            return {}
+        placeholders = ",".join("?" for _ in item_ids)
+        rows = conn.execute(
+            f"""
+            SELECT id, item_id, name, price, available, quantity
+            FROM variants
+            WHERE item_id IN ({placeholders}) AND is_active = 1
+            ORDER BY id
+            """,
+            item_ids,
+        ).fetchall()
+        grouped: dict[int, list[CatalogVariant]] = {}
+        for r in rows:
+            v = CatalogVariant(
+                id=int(r["id"]),
+                item_id=int(r["item_id"]),
+                name=str(r["name"]),
+                price=str(r["price"]),
+                available=bool(r["available"]),
+                quantity=int(r["quantity"]),
+            )
+            grouped.setdefault(v.item_id, []).append(v)
+        return grouped
+
+    def get_latest_event_id(self) -> int:
+        if not self.exists():
+            return 0
+        with self._connect() as conn:
+            row = conn.execute("SELECT MAX(id) AS max_id FROM catalog_events").fetchone()
+            return int(row["max_id"]) if row and row["max_id"] is not None else 0
+
+    def fetch_events_after(self, last_event_id: int, limit: int = 200) -> list[CatalogEvent]:
+        if not self.exists():
+            return []
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, sync_run_id, event_type, item_id, variant_id,
+                       old_available, new_available, old_quantity, new_quantity, created_at
+                FROM catalog_events
+                WHERE id > ?
+                ORDER BY id ASC
+                LIMIT ?
+                """,
+                (last_event_id, limit),
+            ).fetchall()
+        return [
+            CatalogEvent(
+                id=int(r["id"]),
+                sync_run_id=int(r["sync_run_id"]),
+                event_type=str(r["event_type"]),
+                item_id=int(r["item_id"]),
+                variant_id=int(r["variant_id"]) if r["variant_id"] is not None else None,
+                old_available=(
+                    bool(r["old_available"]) if r["old_available"] is not None else None
+                ),
+                new_available=(
+                    bool(r["new_available"]) if r["new_available"] is not None else None
+                ),
+                old_quantity=(
+                    int(r["old_quantity"]) if r["old_quantity"] is not None else None
+                ),
+                new_quantity=(
+                    int(r["new_quantity"]) if r["new_quantity"] is not None else None
+                ),
+                created_at=_parse_iso(r["created_at"]) or datetime.now(timezone.utc),
+            )
+            for r in rows
+        ]
+
+    def get_item(self, item_id: int) -> CatalogItem | None:
+        if not self.exists():
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM items WHERE id = ?", (item_id,)
+            ).fetchone()
+            if not row:
+                return None
+            variants = self._fetch_variants_by_item(conn, [item_id]).get(item_id, [])
+            return self._row_to_item(row, tuple(variants))
+
+    def get_variant(self, variant_id: int) -> CatalogVariant | None:
+        if not self.exists():
+            return None
+        with self._connect() as conn:
+            r = conn.execute(
+                "SELECT id, item_id, name, price, available, quantity FROM variants WHERE id = ?",
+                (variant_id,),
+            ).fetchone()
+            if not r:
+                return None
+            return CatalogVariant(
+                id=int(r["id"]),
+                item_id=int(r["item_id"]),
+                name=str(r["name"]),
+                price=str(r["price"]),
+                available=bool(r["available"]),
+                quantity=int(r["quantity"]),
+            )
+
+    def search_items(
+        self, query: str, *, preorder_only: bool = False, limit: int = 10
+    ) -> list[CatalogItem]:
+        if not self.exists():
+            return []
+        like = f"%{query.strip()}%"
+        where = "is_active = 1 AND (title LIKE ? OR vendor LIKE ?)"
+        params: list[object] = [like, like]
+        if preorder_only:
+            now_iso = datetime.now(timezone.utc).isoformat()
+            where += " AND preorder_end IS NOT NULL AND preorder_end > ?"
+            params.append(now_iso)
+        params.append(limit)
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM items
+                WHERE {where}
+                ORDER BY published_at DESC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+            ids = [int(r["id"]) for r in rows]
+            vmap = self._fetch_variants_by_item(conn, ids)
+            return [self._row_to_item(r, tuple(vmap.get(int(r["id"]), []))) for r in rows]
+
+    def list_active_preorders(
+        self, *, vendor: str | None = None, now: datetime | None = None, limit: int = 100
+    ) -> list[CatalogItem]:
+        if not self.exists():
+            return []
+        now_iso = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
+        where = "is_active = 1 AND preorder_end IS NOT NULL AND preorder_end > ?"
+        params: list[object] = [now_iso]
+        if vendor:
+            where += " AND vendor = ?"
+            params.append(vendor)
+        params.append(limit)
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT * FROM items
+                WHERE {where}
+                ORDER BY preorder_end ASC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+            ids = [int(r["id"]) for r in rows]
+            vmap = self._fetch_variants_by_item(conn, ids)
+            return [self._row_to_item(r, tuple(vmap.get(int(r["id"]), []))) for r in rows]
+
+    def list_vendors(self, query: str = "", limit: int = 25) -> list[str]:
+        if not self.exists():
+            return []
+        like = f"%{query.strip()}%"
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT DISTINCT vendor FROM items
+                WHERE is_active = 1 AND vendor LIKE ?
+                ORDER BY vendor ASC
+                LIMIT ?
+                """,
+                (like, limit),
+            ).fetchall()
+        return [str(r["vendor"]) for r in rows]
