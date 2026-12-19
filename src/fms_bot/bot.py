@@ -175,7 +175,7 @@ class FMSBot(commands.Bot):
 
         lines = [
             "嗨！我是 **FindMeStore 通知小幫手**，可以幫你追蹤 FindMeStore 的商品動態：",
-            "• 🔍 **查詢商品**：`/search` 查商品與庫存、`/preorders` 看進行中預購、`/vendors` 看藝人與別名、`/status` 看資料庫更新狀態",
+            "• 🔍 **查詢商品**：`/search` 查商品與庫存、`/preorders` 看進行中預購、`/artists` 看藝人與別名、`/status` 看資料庫更新狀態",
             "• 📢 **頻道通知**：新上架、完售、補貨，以及可自訂門檻的分級低庫存警告（預設 `50, 10`）",
             "• 🔔 **個人預購私訊提醒**：用 `/subscribe` 訂閱單一商品、藝人（含別名與聯名）或全部預購，截止前自動 DM 提醒",
             "• 📖 輸入 `/help` 可查看完整指令說明",
@@ -624,7 +624,7 @@ def _register_commands(bot: FMSBot) -> None:
                 "`/search [關鍵字] [分類] [藝人] [只看有貨]` — 搜尋或依分類瀏覽商品（分類支援中文如 `娃娃`、`立牌`）\n"
                 "`/preorders [藝人]` — 列出目前進行中的預購商品\n"
                 "`/low-stock [藝人] [門檻]` — 查詢低庫存商品（預設全部藝人、門檻 `50`）\n"
-                "`/vendors` — 查看所有藝人／品牌列表與支援的別名\n"
+                "`/artists` — 查看所有藝人／品牌列表與支援的別名\n"
                 "`/status` — 查看商品資料庫更新時間與同步狀態"
             ),
             inline=False,
@@ -633,9 +633,9 @@ def _register_commands(bot: FMSBot) -> None:
             name="🔔 個人預購私訊訂閱（DM）",
             value=(
                 "`/subscribe item <商品>` — 訂閱單一商品的預購截止提醒\n"
-                "`/subscribe vendor <藝人>` — 訂閱特定藝人／品牌的所有預購\n"
+                "`/subscribe artist <藝人>` — 訂閱特定藝人／品牌的所有預購\n"
                 "`/subscribe all` — 訂閱全部預購商品\n"
-                "`/unsubscribe item|vendor|all` — 取消對應訂閱\n"
+                "`/unsubscribe item|artist|all` — 取消對應訂閱\n"
                 "`/my-subscriptions` — 查看目前的訂閱清單與偏好\n"
                 "`/settings <remind_days>` — 設定提前提醒天數（預設 `7,3,1`）"
             ),
@@ -654,8 +654,8 @@ def _register_commands(bot: FMSBot) -> None:
         )
         await interaction.response.send_message(embed=embed, ephemeral=True)
 
-    @bot.tree.command(name="vendors", description="列出所有藝人 / 品牌與支援的別名")
-    async def vendors_cmd(interaction: discord.Interaction) -> None:
+    @bot.tree.command(name="artists", description="列出所有藝人 / 品牌與支援的別名")
+    async def artists_cmd(interaction: discord.Interaction) -> None:
         vendors = bot.catalog.list_vendors_with_counts()
         if not vendors:
             await interaction.response.send_message(
@@ -834,27 +834,27 @@ def _register_commands(bot: FMSBot) -> None:
     @app_commands.describe(
         query="商品名稱或關鍵字（可選）",
         category="商品分類或中文別名，例如 娃娃、立牌、手燈（可選）",
-        vendor="藝人／品牌或別名，例如 花譜、KAF、VWP（可選）",
+        artist="藝人／品牌或別名，例如 花譜、KAF、VWP（可選）",
         available_only="是否只顯示目前有貨可購買的商品（預設 False）",
     )
-    @app_commands.autocomplete(category=category_autocomplete, vendor=vendor_autocomplete)
+    @app_commands.autocomplete(category=category_autocomplete, artist=vendor_autocomplete)
     async def search_cmd(
         interaction: discord.Interaction,
         query: str | None = None,
         category: str | None = None,
-        vendor: str | None = None,
+        artist: str | None = None,
         available_only: bool = False,
     ) -> None:
-        if not query and not category and not vendor and not available_only:
+        if not query and not category and not artist and not available_only:
             await interaction.response.send_message(
-                "請至少指定一個條件（`query`、`category`、`vendor` 或 `available_only:True`），例如 `/search category:娃娃`。",
+                "請至少指定一個條件（`query`、`category`、`artist` 或 `available_only:True`），例如 `/search category:娃娃`。",
                 ephemeral=True,
             )
             return
 
         items, total = bot.catalog.browse_items(
             query=query,
-            vendor=vendor,
+            vendor=artist,
             category=category,
             available_only=available_only,
             limit=25,
@@ -884,8 +884,8 @@ def _register_commands(bot: FMSBot) -> None:
             filter_parts = []
             if category:
                 filter_parts.append(resolve_category_alias(category))
-            if vendor:
-                filter_parts.append(resolve_vendor_alias(vendor))
+            if artist:
+                filter_parts.append(resolve_vendor_alias(artist))
             if query:
                 filter_parts.append(f"「{query}」")
             if available_only:
@@ -963,12 +963,12 @@ def _register_commands(bot: FMSBot) -> None:
             await interaction.response.send_message(embeds=embeds, ephemeral=True)
 
     @bot.tree.command(name="preorders", description="列出目前進行中的預購商品")
-    @app_commands.describe(vendor="可選：篩選特定藝人 / 品牌")
-    @app_commands.autocomplete(vendor=vendor_autocomplete)
+    @app_commands.describe(artist="可選：篩選特定藝人 / 品牌")
+    @app_commands.autocomplete(artist=vendor_autocomplete)
     async def preorders_cmd(
-        interaction: discord.Interaction, vendor: str | None = None
+        interaction: discord.Interaction, artist: str | None = None
     ) -> None:
-        items = bot.catalog.list_active_preorders(vendor=vendor, limit=15)
+        items = bot.catalog.list_active_preorders(vendor=artist, limit=15)
         if not items:
             await interaction.response.send_message(
                 "目前沒有進行中的預購商品。", ephemeral=True
@@ -981,7 +981,7 @@ def _register_commands(bot: FMSBot) -> None:
             )
             lines.append(f"• [{it.title}]({it.link})（{it.vendor}）— 截止 {end_str}")
         embed = discord.Embed(
-            title=f"📅 預購中商品{f'（{vendor}）' if vendor else ''}",
+            title=f"📅 預購中商品{f'（{resolve_vendor_alias(artist)}）' if artist else ''}",
             description="\n".join(lines)[:4000],
             color=discord.Color.blue(),
         )
@@ -989,16 +989,16 @@ def _register_commands(bot: FMSBot) -> None:
 
     @bot.tree.command(name="low-stock", description="查詢目前低於指定門檻的低庫存商品")
     @app_commands.describe(
-        vendor="可選：篩選特定藝人／品牌或別名（預設全部）",
+        artist="可選：篩選特定藝人／品牌或別名（預設全部）",
         threshold="庫存門檻（預設 50）",
     )
-    @app_commands.autocomplete(vendor=vendor_autocomplete)
+    @app_commands.autocomplete(artist=vendor_autocomplete)
     async def low_stock_cmd(
         interaction: discord.Interaction,
-        vendor: str | None = None,
+        artist: str | None = None,
         threshold: app_commands.Range[int, 1, 10000] = 50,
     ) -> None:
-        vendor_clean = vendor.strip() if vendor else None
+        vendor_clean = artist.strip() if artist else None
         if vendor_clean and vendor_clean.casefold() == "all":
             vendor_clean = None
         display_vendor = resolve_vendor_alias(vendor_clean) if vendor_clean else None
@@ -1087,11 +1087,11 @@ def _register_commands(bot: FMSBot) -> None:
         )
         await interaction.response.send_message(msg, ephemeral=True)
 
-    @sub_group.command(name="vendor", description="訂閱特定藝人 / 品牌的所有預購商品（含聯名與別名）")
-    @app_commands.describe(vendor="藝人 / 品牌名稱或別名（如 花譜、KAF、RIM、VWP）")
-    @app_commands.autocomplete(vendor=vendor_autocomplete)
-    async def sub_vendor_cmd(interaction: discord.Interaction, vendor: str) -> None:
-        canonical = resolve_vendor_alias(vendor)
+    @sub_group.command(name="artist", description="訂閱特定藝人 / 品牌的所有預購商品（含聯名與別名）")
+    @app_commands.describe(artist="藝人 / 品牌名稱或別名（如 花譜、KAF、RIM、VWP）")
+    @app_commands.autocomplete(artist=vendor_autocomplete)
+    async def sub_artist_cmd(interaction: discord.Interaction, artist: str) -> None:
+        canonical = resolve_vendor_alias(artist)
         added = bot.state_db.add_subscription(interaction.user.id, "vendor", canonical)
         members = VENDOR_GROUPS.get(canonical)
         parent_groups = MEMBER_GROUPS.get(canonical)
@@ -1131,13 +1131,14 @@ def _register_commands(bot: FMSBot) -> None:
             ephemeral=True,
         )
 
-    @unsub_group.command(name="vendor", description="取消藝人 / 品牌訂閱")
-    @app_commands.autocomplete(vendor=vendor_autocomplete)
-    async def unsub_vendor_cmd(interaction: discord.Interaction, vendor: str) -> None:
-        canonical = resolve_vendor_alias(vendor)
+    @unsub_group.command(name="artist", description="取消藝人 / 品牌訂閱")
+    @app_commands.describe(artist="要取消訂閱的藝人 / 品牌名稱或別名")
+    @app_commands.autocomplete(artist=vendor_autocomplete)
+    async def unsub_artist_cmd(interaction: discord.Interaction, artist: str) -> None:
+        canonical = resolve_vendor_alias(artist)
         removed = bot.state_db.remove_subscription(
             interaction.user.id, "vendor", canonical
-        ) or bot.state_db.remove_subscription(interaction.user.id, "vendor", vendor)
+        ) or bot.state_db.remove_subscription(interaction.user.id, "vendor", artist)
         await interaction.response.send_message(
             f"🔕 已取消「{canonical}」訂閱。" if removed else f"你尚未訂閱「{canonical}」。",
             ephemeral=True,
