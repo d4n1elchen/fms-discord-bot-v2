@@ -39,6 +39,7 @@ VENDOR_ALIASES: dict[str, tuple[str, ...]] = {
 # Group vendor -> member vendors automatically matched when subscribing to the group
 VENDOR_GROUPS: dict[str, tuple[str, ...]] = {
     "V.W.P": ("花譜", "理芽", "春猿火", "ヰ世界情緒", "幸祜"),
+    "Albemuth": ("明透", "存流"),
 }
 
 _COLLAB_SPLIT_RE = re.compile(r"[×xX・＋+／/&_]+")

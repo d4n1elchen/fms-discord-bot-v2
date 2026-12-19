@@ -550,7 +550,7 @@ def _register_commands(bot: FMSBot) -> None:
             )
 
         embeds[-1].set_footer(
-            text="訂閱藝人會自動包含聯名商品；訂閱 V.W.P 會自動包含五位成員（花譜／理芽／春猿火／ヰ世界情緒／幸祜）"
+            text="訂閱藝人會自動包含聯名；訂閱 V.W.P（五位成員）或 Albemuth（明透／存流）會自動包含成員"
         )
         await interaction.response.send_message(embeds=embeds, ephemeral=True)
 

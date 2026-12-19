@@ -176,6 +176,12 @@ class PreorderReminderTests(unittest.TestCase):
         for member_vendor in ("V.W.P", "花譜", "理芽", "春猿火", "ヰ世界情緒", "幸祜", "花譜×理芽", "春猿火×ヰ世界情緒"):
             self.assertTrue(vendor_matches("VWP", member_vendor), member_vendor)
         self.assertFalse(vendor_matches("VWP", "DUSTCELL"))
+        self.assertFalse(vendor_matches("花譜", "廻花"))
+
+        # Subscribing to Albemuth matches Albemuth + 明透 + 存流 + 明透・琶舞
+        for member_vendor in ("Albemuth", "明透", "存流", "明透・琶舞"):
+            self.assertTrue(vendor_matches("Albemuth", member_vendor), member_vendor)
+        self.assertFalse(vendor_matches("Albemuth", "花譜"))
 
         # Autocomplete finds 花譜 when typing 'kaf'
         res = filter_vendors_with_aliases(["DUSTCELL", "花譜", "理芽"], "kaf")
