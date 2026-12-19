@@ -79,6 +79,17 @@ CREATE TABLE IF NOT EXISTS pending_channel_requests (
     requested_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS channel_item_messages (
+    channel_id INTEGER NOT NULL,
+    item_id INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    card_type TEXT NOT NULL,
+    variant_id INTEGER,
+    threshold INTEGER,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (channel_id, item_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_subs_type_target ON user_subscriptions(sub_type, target);
 """
 
@@ -134,6 +145,17 @@ class PendingChannelRequest:
     requester_name: str
     low_stock_thresholds: tuple[int, ...]
     requested_at: str
+
+
+@dataclass(frozen=True)
+class TrackedItemMessage:
+    channel_id: int
+    item_id: int
+    message_id: int
+    card_type: str  # 'new_item' | 'low_stock' | 'restock' | 'sold_out'
+    variant_id: int | None
+    threshold: int | None
+    updated_at: str
 
 
 class BotStateDB:
@@ -570,3 +592,70 @@ class BotStateDB:
                 (channel_id,),
             )
             return cur.rowcount > 0
+
+    # --- Latest posted item card tracking (for live stock edits) ---
+
+    def upsert_tracked_message(
+        self,
+        *,
+        channel_id: int,
+        item_id: int,
+        message_id: int,
+        card_type: str,
+        variant_id: int | None = None,
+        threshold: int | None = None,
+    ) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO channel_item_messages (
+                    channel_id, item_id, message_id, card_type, variant_id, threshold, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(channel_id, item_id) DO UPDATE SET
+                    message_id = excluded.message_id,
+                    card_type = excluded.card_type,
+                    variant_id = excluded.variant_id,
+                    threshold = excluded.threshold,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    channel_id,
+                    item_id,
+                    message_id,
+                    card_type,
+                    variant_id,
+                    threshold,
+                    _now_iso(),
+                ),
+            )
+
+    def get_tracked_message(
+        self, channel_id: int, item_id: int
+    ) -> TrackedItemMessage | None:
+        with self._connect() as conn:
+            r = conn.execute(
+                """
+                SELECT channel_id, item_id, message_id, card_type, variant_id, threshold, updated_at
+                FROM channel_item_messages
+                WHERE channel_id = ? AND item_id = ?
+                """,
+                (channel_id, item_id),
+            ).fetchone()
+        if not r:
+            return None
+        return TrackedItemMessage(
+            channel_id=int(r["channel_id"]),
+            item_id=int(r["item_id"]),
+            message_id=int(r["message_id"]),
+            card_type=str(r["card_type"]),
+            variant_id=int(r["variant_id"]) if r["variant_id"] is not None else None,
+            threshold=int(r["threshold"]) if r["threshold"] is not None else None,
+            updated_at=str(r["updated_at"]),
+        )
+
+    def delete_tracked_message(self, channel_id: int, item_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "DELETE FROM channel_item_messages WHERE channel_id = ? AND item_id = ?",
+                (channel_id, item_id),
+            )

@@ -44,7 +44,18 @@ def build_new_collection_embed(col: CatalogCollection) -> discord.Embed:
     return embed
 
 
-def build_new_item_embed(item: CatalogItem) -> discord.Embed:
+def _apply_stock_updated_footer(
+    embed: discord.Embed, stock_updated_at: datetime | None
+) -> discord.Embed:
+    if stock_updated_at is not None:
+        embed.timestamp = stock_updated_at
+        embed.set_footer(text="🔄 庫存已自動更新")
+    return embed
+
+
+def build_new_item_embed(
+    item: CatalogItem, *, stock_updated_at: datetime | None = None
+) -> discord.Embed:
     embed = discord.Embed(
         title=f"🆕 新上架：{item.title}",
         url=item.link,
@@ -72,10 +83,15 @@ def build_new_item_embed(item: CatalogItem) -> discord.Embed:
         embed.add_field(name="規格", value="\n".join(lines), inline=False)
     if item.image_url:
         embed.set_thumbnail(url=item.image_url)
-    return embed
+    return _apply_stock_updated_footer(embed, stock_updated_at)
 
 
-def build_sold_out_embed(item: CatalogItem, variant: CatalogVariant) -> discord.Embed:
+def build_sold_out_embed(
+    item: CatalogItem,
+    variant: CatalogVariant,
+    *,
+    stock_updated_at: datetime | None = None,
+) -> discord.Embed:
     embed = discord.Embed(
         title=f"❌ 已完售：{item.title}",
         url=item.link,
@@ -86,10 +102,15 @@ def build_sold_out_embed(item: CatalogItem, variant: CatalogVariant) -> discord.
     embed.add_field(name="價格", value=f"¥{variant.price}", inline=True)
     if item.image_url:
         embed.set_thumbnail(url=item.image_url)
-    return embed
+    return _apply_stock_updated_footer(embed, stock_updated_at)
 
 
-def build_restock_embed(item: CatalogItem, variant: CatalogVariant) -> discord.Embed:
+def build_restock_embed(
+    item: CatalogItem,
+    variant: CatalogVariant,
+    *,
+    stock_updated_at: datetime | None = None,
+) -> discord.Embed:
     embed = discord.Embed(
         title=f"🔄 補貨通知：{item.title}",
         url=item.link,
@@ -97,11 +118,15 @@ def build_restock_embed(item: CatalogItem, variant: CatalogVariant) -> discord.E
     )
     embed.add_field(name="藝人 / 品牌", value=item.vendor, inline=True)
     embed.add_field(name="規格", value=variant_label(variant), inline=True)
-    qty_str = str(variant.quantity) if variant.quantity > 0 else "有貨"
+    qty_str = (
+        str(variant.quantity)
+        if (variant.available and variant.quantity > 0)
+        else ("有貨" if variant.available else "已完售")
+    )
     embed.add_field(name="目前庫存", value=qty_str, inline=True)
     if item.image_url:
         embed.set_thumbnail(url=item.image_url)
-    return embed
+    return _apply_stock_updated_footer(embed, stock_updated_at)
 
 
 def build_low_stock_embed(
@@ -109,6 +134,8 @@ def build_low_stock_embed(
     variant: CatalogVariant,
     threshold: int,
     old_quantity: int | None,
+    *,
+    stock_updated_at: datetime | None = None,
 ) -> discord.Embed:
     embed = discord.Embed(
         title=f"⚠️ 低庫存警告（≤ {threshold}）：{item.title}",
@@ -117,15 +144,16 @@ def build_low_stock_embed(
     )
     embed.add_field(name="藝人 / 品牌", value=item.vendor, inline=True)
     embed.add_field(name="規格", value=variant_label(variant), inline=True)
-    qty_text = (
-        f"{old_quantity} → **{variant.quantity}**"
-        if old_quantity is not None
-        else f"**{variant.quantity}**"
-    )
+    if not variant.available:
+        qty_text = "**已完售**"
+    elif old_quantity is not None:
+        qty_text = f"{old_quantity} → **{variant.quantity}**"
+    else:
+        qty_text = f"**{variant.quantity}**"
     embed.add_field(name="剩餘庫存", value=qty_text, inline=True)
     if item.image_url:
         embed.set_thumbnail(url=item.image_url)
-    return embed
+    return _apply_stock_updated_footer(embed, stock_updated_at)
 
 
 def preorder_end_key(dt: datetime) -> str:

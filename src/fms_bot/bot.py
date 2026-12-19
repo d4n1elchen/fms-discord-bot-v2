@@ -209,6 +209,7 @@ class FMSBot(commands.Bot):
             return
 
         channels = self.state_db.list_channels()
+        pending_edits: set[tuple[int, int]] = set()
         for event in events:
             if event.event_type == "new_collection":
                 col = self.catalog.get_collection(event.item_id)
@@ -261,6 +262,7 @@ class FMSBot(commands.Bot):
                 if not isinstance(channel, discord.abc.Messageable):
                     continue
 
+                sent_new_card = False
                 try:
                     if event.event_type == "new_item" and ch_cfg.notify_new_item:
                         embed = build_new_item_embed(item)
@@ -270,18 +272,45 @@ class FMSBot(commands.Bot):
                             else None
                         )
                         if view is not None:
-                            await channel.send(embed=embed, view=view)
+                            sent = await channel.send(embed=embed, view=view)
                         else:
-                            await channel.send(embed=embed)
+                            sent = await channel.send(embed=embed)
+                        self.state_db.upsert_tracked_message(
+                            channel_id=ch_cfg.channel_id,
+                            item_id=item.id,
+                            message_id=sent.id,
+                            card_type="new_item",
+                        )
+                        sent_new_card = True
 
                     elif event.event_type == "sold_out" and variant is not None:
                         self.state_db.clear_low_stock_state(ch_cfg.channel_id, variant.id)
                         if ch_cfg.notify_sold_out:
-                            await channel.send(embed=build_sold_out_embed(item, variant))
+                            sent = await channel.send(embed=build_sold_out_embed(item, variant))
+                            self.state_db.upsert_tracked_message(
+                                channel_id=ch_cfg.channel_id,
+                                item_id=item.id,
+                                message_id=sent.id,
+                                card_type="sold_out",
+                                variant_id=variant.id,
+                            )
+                            sent_new_card = True
+                        else:
+                            pending_edits.add((ch_cfg.channel_id, item.id))
 
                     elif event.event_type == "restock" and variant is not None:
                         if ch_cfg.notify_restock:
-                            await channel.send(embed=build_restock_embed(item, variant))
+                            sent = await channel.send(embed=build_restock_embed(item, variant))
+                            self.state_db.upsert_tracked_message(
+                                channel_id=ch_cfg.channel_id,
+                                item_id=item.id,
+                                message_id=sent.id,
+                                card_type="restock",
+                                variant_id=variant.id,
+                            )
+                            sent_new_card = True
+                        else:
+                            pending_edits.add((ch_cfg.channel_id, item.id))
                         # Update low-stock state silently so we don't double-alert right after restock
                         last_t = self.state_db.get_low_stock_state(
                             ch_cfg.channel_id, variant.id
@@ -304,43 +333,54 @@ class FMSBot(commands.Bot):
                                 decision.new_state_threshold,
                             )
 
-                    elif (
-                        event.event_type == "stock_change"
-                        and variant is not None
-                        and ch_cfg.notify_low_stock
-                    ):
-                        last_t = self.state_db.get_low_stock_state(
-                            ch_cfg.channel_id, variant.id
-                        )
-                        decision = evaluate_low_stock(
-                            available=variant.available,
-                            quantity=variant.quantity,
-                            thresholds=ch_cfg.low_stock_thresholds,
-                            last_alerted_threshold=last_t,
-                            is_restock_event=False,
-                        )
-                        if decision.new_state_threshold is None:
-                            self.state_db.clear_low_stock_state(
+                    elif event.event_type == "stock_change" and variant is not None:
+                        if ch_cfg.notify_low_stock:
+                            last_t = self.state_db.get_low_stock_state(
                                 ch_cfg.channel_id, variant.id
                             )
-                        else:
-                            self.state_db.set_low_stock_state(
-                                ch_cfg.channel_id,
-                                variant.id,
-                                decision.new_state_threshold,
+                            decision = evaluate_low_stock(
+                                available=variant.available,
+                                quantity=variant.quantity,
+                                thresholds=ch_cfg.low_stock_thresholds,
+                                last_alerted_threshold=last_t,
+                                is_restock_event=False,
                             )
-                        if (
-                            decision.should_alert
-                            and decision.triggered_threshold is not None
-                        ):
-                            embed = build_low_stock_embed(
-                                item,
-                                variant,
-                                decision.triggered_threshold,
-                                event.old_quantity,
-                            )
-                            await channel.send(embed=embed)
-                    await asyncio.sleep(0.5)
+                            if decision.new_state_threshold is None:
+                                self.state_db.clear_low_stock_state(
+                                    ch_cfg.channel_id, variant.id
+                                )
+                            else:
+                                self.state_db.set_low_stock_state(
+                                    ch_cfg.channel_id,
+                                    variant.id,
+                                    decision.new_state_threshold,
+                                )
+                            if (
+                                decision.should_alert
+                                and decision.triggered_threshold is not None
+                            ):
+                                embed = build_low_stock_embed(
+                                    item,
+                                    variant,
+                                    decision.triggered_threshold,
+                                    event.old_quantity,
+                                )
+                                sent = await channel.send(embed=embed)
+                                self.state_db.upsert_tracked_message(
+                                    channel_id=ch_cfg.channel_id,
+                                    item_id=item.id,
+                                    message_id=sent.id,
+                                    card_type="low_stock",
+                                    variant_id=variant.id,
+                                    threshold=decision.triggered_threshold,
+                                )
+                                sent_new_card = True
+                        if not sent_new_card:
+                            pending_edits.add((ch_cfg.channel_id, item.id))
+
+                    if sent_new_card:
+                        pending_edits.discard((ch_cfg.channel_id, item.id))
+                        await asyncio.sleep(0.5)
                 except discord.HTTPException as exc:
                     log.warning(
                         "Failed sending event %d to channel %d: %s",
@@ -350,6 +390,63 @@ class FMSBot(commands.Bot):
                     )
 
             self.state_db.set_cursor(event.id, "last_event_id")
+
+        # Live-update stock on the latest tracked card for items that changed without a new card
+        now_utc = datetime.now(timezone.utc)
+        for channel_id, item_id in pending_edits:
+            tracked = self.state_db.get_tracked_message(channel_id, item_id)
+            if tracked is None:
+                continue
+            item = self.catalog.get_item(item_id)
+            if item is None:
+                continue
+
+            channel = self.get_channel(channel_id)
+            if channel is None:
+                try:
+                    channel = await self.fetch_channel(channel_id)
+                except discord.HTTPException:
+                    continue
+            if not isinstance(channel, discord.abc.Messageable) or not hasattr(
+                channel, "get_partial_message"
+            ):
+                continue
+
+            updated_embed: discord.Embed | None = None
+            if tracked.card_type == "new_item":
+                updated_embed = build_new_item_embed(item, stock_updated_at=now_utc)
+            elif tracked.variant_id is not None:
+                v = self.catalog.get_variant(tracked.variant_id)
+                if v is not None:
+                    if tracked.card_type == "low_stock" and tracked.threshold is not None:
+                        updated_embed = build_low_stock_embed(
+                            item, v, tracked.threshold, None, stock_updated_at=now_utc
+                        )
+                    elif tracked.card_type == "restock":
+                        updated_embed = build_restock_embed(
+                            item, v, stock_updated_at=now_utc
+                        )
+                    elif tracked.card_type == "sold_out":
+                        updated_embed = build_sold_out_embed(
+                            item, v, stock_updated_at=now_utc
+                        )
+
+            if updated_embed is None:
+                continue
+
+            try:
+                partial_msg = channel.get_partial_message(tracked.message_id)  # type: ignore[attr-defined]
+                await partial_msg.edit(embed=updated_embed)
+                await asyncio.sleep(0.5)
+            except (discord.NotFound, discord.Forbidden):
+                self.state_db.delete_tracked_message(channel_id, item_id)
+            except discord.HTTPException as exc:
+                log.warning(
+                    "Failed live-editing message %d in channel %d: %s",
+                    tracked.message_id,
+                    channel_id,
+                    exc,
+                )
 
     @poll_catalog_events.before_loop
     async def _before_poll_events(self) -> None:

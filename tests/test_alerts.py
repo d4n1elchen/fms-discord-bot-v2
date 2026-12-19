@@ -274,6 +274,31 @@ class PreorderReminderTests(unittest.TestCase):
         self.assertTrue(self.state_db.delete_pending_channel_request(555))
         self.assertEqual(len(self.state_db.list_pending_channel_requests()), 0)
 
+        # Latest tracked item card overwrites previous message_id
+        self.state_db.upsert_tracked_message(
+            channel_id=555, item_id=1001, message_id=9001, card_type="new_item"
+        )
+        t1 = self.state_db.get_tracked_message(555, 1001)
+        self.assertIsNotNone(t1)
+        assert t1 is not None
+        self.assertEqual(t1.message_id, 9001)
+
+        self.state_db.upsert_tracked_message(
+            channel_id=555,
+            item_id=1001,
+            message_id=9002,
+            card_type="low_stock",
+            variant_id=2001,
+            threshold=50,
+        )
+        t2 = self.state_db.get_tracked_message(555, 1001)
+        assert t2 is not None
+        self.assertEqual(t2.message_id, 9002)
+        self.assertEqual(t2.card_type, "low_stock")
+        self.assertEqual(t2.threshold, 50)
+        self.state_db.delete_tracked_message(555, 1001)
+        self.assertIsNone(self.state_db.get_tracked_message(555, 1001))
+
 
 if __name__ == "__main__":
     unittest.main()
