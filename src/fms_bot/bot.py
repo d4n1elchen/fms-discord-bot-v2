@@ -343,6 +343,7 @@ class FMSBot(commands.Bot):
                                 quantity=variant.quantity,
                                 thresholds=ch_cfg.low_stock_thresholds,
                                 last_alerted_threshold=last_t,
+                                old_quantity=event.old_quantity,
                                 is_restock_event=False,
                             )
                             if decision.new_state_threshold is None:

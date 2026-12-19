@@ -22,17 +22,17 @@ def evaluate_low_stock(
     quantity: int,
     thresholds: Sequence[int],
     last_alerted_threshold: int | None,
+    old_quantity: int | None = None,
     is_restock_event: bool = False,
 ) -> LowStockDecision:
     """
     Evaluate tiered low-stock alerting rules for a single (channel, variant).
 
     - Untracked/unlimited stock (available=True and quantity <= 0) never alerts.
+    - When quantity increases (old_quantity is known and quantity > old_quantity),
+      never fires a low-stock alert; only updates/relaxes stored tier state.
     - When quantity drops to/below a threshold tighter than last_alerted_threshold,
       fires an alert for the tightest breached threshold.
-    - When quantity rises above a previously alerted tier (e.g. restock), adjusts
-      or clears state so future drops will alert again, without firing a low-stock
-      alert during the upward movement.
     - On a restock event, records the current breached tier without firing a
       duplicate low-stock alert alongside the restock message.
     """
@@ -56,6 +56,10 @@ def evaluate_low_stock(
     tightest = min(breached)
 
     if is_restock_event:
+        return LowStockDecision(False, None, tightest)
+
+    if old_quantity is not None and quantity > old_quantity:
+        # Stock increased (e.g. 0 -> 4 or 3 -> 8): never trigger a low-stock alert
         return LowStockDecision(False, None, tightest)
 
     if last_alerted_threshold is None or tightest < last_alerted_threshold:

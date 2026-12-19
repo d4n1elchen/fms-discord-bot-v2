@@ -85,6 +85,28 @@ class LowStockTests(unittest.TestCase):
         self.assertFalse(d.should_alert)
         self.assertEqual(d.new_state_threshold, 10)
 
+    def test_stock_increase_never_triggers_low_stock_alert(self) -> None:
+        # 0 -> 4 or 3 -> 8 should NEVER fire a low-stock alert even if last_alerted_threshold is None
+        d1 = evaluate_low_stock(
+            available=True,
+            quantity=4,
+            old_quantity=0,
+            thresholds=(50, 10),
+            last_alerted_threshold=None,
+        )
+        self.assertFalse(d1.should_alert)
+        self.assertEqual(d1.new_state_threshold, 10)
+
+        d2 = evaluate_low_stock(
+            available=True,
+            quantity=8,
+            old_quantity=3,
+            thresholds=(50, 10),
+            last_alerted_threshold=None,
+        )
+        self.assertFalse(d2.should_alert)
+        self.assertEqual(d2.new_state_threshold, 10)
+
 
 class PreorderReminderTests(unittest.TestCase):
     def setUp(self) -> None:
