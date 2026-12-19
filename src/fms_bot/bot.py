@@ -714,13 +714,27 @@ def _register_commands(bot: FMSBot) -> None:
             ephemeral=True,
         )
 
-    # --- Server Channel Config (Manage Channels) ---
+    # --- Server Channel Config (Channel Admins or Bot Owner) ---
 
-    ch_group = app_commands.Group(
+    class ChannelGroup(app_commands.Group):
+        async def interaction_check(self, interaction: discord.Interaction) -> bool:
+            if await bot.is_owner(interaction.user):
+                return True
+            if (
+                isinstance(interaction.user, discord.Member)
+                and interaction.permissions.manage_channels
+            ):
+                return True
+            await interaction.response.send_message(
+                "❌ 此指令僅限頻道管理員或 Bot 擁有者使用。",
+                ephemeral=True,
+            )
+            return False
+
+    ch_group = ChannelGroup(
         name="channel",
         description="設定此頻道的上架 / 完售 / 低庫存通知",
         guild_only=True,
-        default_permissions=discord.Permissions(manage_channels=True),
     )
 
     @ch_group.command(name="setup", description="啟用此頻道的商品變動通知")
