@@ -42,6 +42,12 @@ VENDOR_GROUPS: dict[str, tuple[str, ...]] = {
     "Albemuth": ("明透", "存流"),
 }
 
+# Member vendor -> parent groups automatically matched when subscribing to the member
+MEMBER_GROUPS: dict[str, tuple[str, ...]] = {}
+for _grp, _members in VENDOR_GROUPS.items():
+    for _m in _members:
+        MEMBER_GROUPS[_m] = MEMBER_GROUPS.get(_m, ()) + (_grp,)
+
 _COLLAB_SPLIT_RE = re.compile(r"[×xX・＋+／/&_]+")
 
 
@@ -90,6 +96,12 @@ def vendor_matches(subscribed_vendor: str, item_vendor: str) -> bool:
     # Expand group subscriptions (e.g. V.W.P -> 5 members)
     members = VENDOR_GROUPS.get(sub_canon)
     if members and any(vendor_matches(m, item_canon) for m in members):
+        return True
+
+    # Match parent group when subscribing to an individual member (e.g. 花譜 -> V.W.P)
+    # Does NOT expand sideways to other members' solo items.
+    parent_groups = MEMBER_GROUPS.get(sub_canon)
+    if parent_groups and item_canon in parent_groups:
         return True
 
     # Split compound / collab vendor names into tokens

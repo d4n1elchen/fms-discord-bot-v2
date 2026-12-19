@@ -183,6 +183,13 @@ class PreorderReminderTests(unittest.TestCase):
             self.assertTrue(vendor_matches("Albemuth", member_vendor), member_vendor)
         self.assertFalse(vendor_matches("Albemuth", "花譜"))
 
+        # Bidirectional: subscribing to member matches parent group, but NOT other members' solo items
+        self.assertTrue(vendor_matches("花譜", "V.W.P"))
+        self.assertTrue(vendor_matches("KAF", "V.W.P"))
+        self.assertFalse(vendor_matches("花譜", "幸祜"))
+        self.assertTrue(vendor_matches("明透", "Albemuth"))
+        self.assertFalse(vendor_matches("明透", "存流"))
+
         # Autocomplete finds 花譜 when typing 'kaf'
         res = filter_vendors_with_aliases(["DUSTCELL", "花譜", "理芽"], "kaf")
         self.assertEqual(res, ["花譜"])

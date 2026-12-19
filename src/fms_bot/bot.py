@@ -32,7 +32,13 @@ from .ui import (
     preorder_end_key,
     variant_label,
 )
-from .vendors import VENDOR_ALIASES, VENDOR_GROUPS, format_vendor_choice_label, resolve_vendor_alias
+from .vendors import (
+    MEMBER_GROUPS,
+    VENDOR_ALIASES,
+    VENDOR_GROUPS,
+    format_vendor_choice_label,
+    resolve_vendor_alias,
+)
 
 log = logging.getLogger("fms_bot")
 
@@ -550,7 +556,7 @@ def _register_commands(bot: FMSBot) -> None:
             )
 
         embeds[-1].set_footer(
-            text="訂閱藝人會自動包含聯名；訂閱 V.W.P（五位成員）或 Albemuth（明透／存流）會自動包含成員"
+            text="訂閱藝人會自動包含聯名與所屬團體（V.W.P／Albemuth）；訂閱團體也會自動包含所有成員"
         )
         await interaction.response.send_message(embeds=embeds, ephemeral=True)
 
@@ -723,11 +729,13 @@ def _register_commands(bot: FMSBot) -> None:
         canonical = resolve_vendor_alias(vendor)
         added = bot.state_db.add_subscription(interaction.user.id, "vendor", canonical)
         members = VENDOR_GROUPS.get(canonical)
-        extra = (
-            f"（含成員：{'／'.join(members)} 及聯名商品）"
-            if members
-            else "（含相關聯名商品）"
-        )
+        parent_groups = MEMBER_GROUPS.get(canonical)
+        if members:
+            extra = f"（含成員：{'／'.join(members)} 及聯名商品）"
+        elif parent_groups:
+            extra = f"（含所屬團體：{'／'.join(parent_groups)} 及聯名商品）"
+        else:
+            extra = "（含相關聯名商品）"
         msg = (
             f"✅ 已訂閱「{canonical}」{extra}的所有預購截止私訊提醒！"
             if added
