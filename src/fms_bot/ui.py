@@ -30,9 +30,14 @@ def build_new_collection_embed(col: CatalogCollection) -> discord.Embed:
     )
     embed.add_field(name="商品數量", value=f"{col.products_count} 件", inline=True)
     embed.add_field(
-        name="發布時間",
-        value=format_discord_time(col.published_at),
-        inline=True,
+        name="更新 / 上架時間",
+        value=format_discord_time(col.updated_at),
+        inline=False,
+    )
+    embed.add_field(
+        name="專區建立時間",
+        value=format_discord_time(col.published_at, include_relative=False),
+        inline=False,
     )
     if col.image_url:
         embed.set_image(url=col.image_url)

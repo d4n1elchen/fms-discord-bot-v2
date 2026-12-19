@@ -52,6 +52,7 @@ class CatalogCollection:
     image_url: str | None
     products_count: int
     published_at: datetime
+    updated_at: datetime
 
 
 @dataclass(frozen=True)
@@ -229,24 +230,38 @@ class CatalogReader:
             with self._connect() as conn:
                 r = conn.execute(
                     """
-                    SELECT id, handle, title, link, image_url, products_count, published_at
+                    SELECT id, handle, title, link, image_url, products_count, published_at, updated_at
                     FROM collections
                     WHERE id = ?
                     """,
                     (collection_id,),
                 ).fetchone()
+                if not r:
+                    return None
+                image_url = r["image_url"]
+                if not image_url and r["title"]:
+                    fallback = conn.execute(
+                        """
+                        SELECT image_url FROM items
+                        WHERE is_active = 1 AND image_url IS NOT NULL AND title LIKE ?
+                        ORDER BY published_at DESC
+                        LIMIT 1
+                        """,
+                        (f"%{r['title']}%",),
+                    ).fetchone()
+                    if fallback:
+                        image_url = fallback["image_url"]
         except sqlite3.OperationalError:
-            return None
-        if not r:
             return None
         return CatalogCollection(
             id=int(r["id"]),
             handle=str(r["handle"]),
             title=str(r["title"]),
             link=str(r["link"]),
-            image_url=r["image_url"],
+            image_url=image_url,
             products_count=int(r["products_count"]),
             published_at=_parse_iso(r["published_at"]) or datetime.now(timezone.utc),
+            updated_at=_parse_iso(r["updated_at"]) or datetime.now(timezone.utc),
         )
 
     def get_item(self, item_id: int) -> CatalogItem | None:
