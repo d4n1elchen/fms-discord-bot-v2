@@ -16,7 +16,13 @@ from fms_bot.alerts import (
 from fms_bot.catalog_reader import CatalogItem
 from fms_bot.state_db import BotStateDB
 from fms_bot.ui import build_grouped_preorder_dm_batches, preorder_end_key
-from fms_bot.vendors import filter_vendors_with_aliases, resolve_vendor_alias, vendor_matches
+from fms_bot.vendors import (
+    filter_categories_with_aliases,
+    filter_vendors_with_aliases,
+    resolve_category_alias,
+    resolve_vendor_alias,
+    vendor_matches,
+)
 
 
 class LowStockTests(unittest.TestCase):
@@ -211,6 +217,14 @@ class PreorderReminderTests(unittest.TestCase):
         self.assertFalse(vendor_matches("花譜", "幸祜"))
         self.assertTrue(vendor_matches("明透", "Albemuth"))
         self.assertFalse(vendor_matches("明透", "存流"))
+
+        # Category aliases (e.g. 娃娃 -> ぬいぐるみ)
+        self.assertEqual(resolve_category_alias("娃娃"), "ぬいぐるみ")
+        self.assertEqual(resolve_category_alias("立牌"), "アクリルスタンド・アクリルパネル")
+        self.assertEqual(
+            filter_categories_with_aliases(["CD", "ぬいぐるみ", "タオル"], "娃娃"),
+            ["ぬいぐるみ"],
+        )
 
         # Autocomplete finds 花譜 when typing 'kaf'
         res = filter_vendors_with_aliases(["DUSTCELL", "花譜", "理芽"], "kaf")

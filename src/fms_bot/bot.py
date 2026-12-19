@@ -40,7 +40,9 @@ from .vendors import (
     MEMBER_GROUPS,
     VENDOR_ALIASES,
     VENDOR_GROUPS,
+    format_category_choice_label,
     format_vendor_choice_label,
+    resolve_category_alias,
     resolve_vendor_alias,
 )
 
@@ -619,7 +621,7 @@ def _register_commands(bot: FMSBot) -> None:
         embed.add_field(
             name="🔍 商品查詢",
             value=(
-                "`/search <關鍵字>` — 搜尋商品、即時庫存與預購截止時間\n"
+                "`/search [關鍵字] [分類] [藝人] [只看有貨]` — 搜尋或依分類瀏覽商品（分類支援中文如 `娃娃`、`立牌`）\n"
                 "`/preorders [藝人]` — 列出目前進行中的預購商品\n"
                 "`/low-stock [藝人] [門檻]` — 查詢低庫存商品（預設全部藝人、門檻 `50`）\n"
                 "`/vendors` — 查看所有藝人／品牌列表與支援的別名\n"
@@ -819,24 +821,122 @@ def _register_commands(bot: FMSBot) -> None:
             for v in vendors
         ]
 
-    @bot.tree.command(name="search", description="搜尋 FindMeStore 商品與庫存")
-    @app_commands.describe(query="商品名稱或藝人關鍵字")
-    async def search_cmd(interaction: discord.Interaction, query: str) -> None:
-        items = bot.catalog.search_items(query, limit=5)
-        if not items:
+    async def category_autocomplete(
+        interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        cats = bot.catalog.list_categories(current, limit=25)
+        return [
+            app_commands.Choice(name=format_category_choice_label(c), value=c)
+            for c in cats
+        ]
+
+    @bot.tree.command(name="search", description="搜尋或依分類／藝人瀏覽 FindMeStore 商品")
+    @app_commands.describe(
+        query="商品名稱或關鍵字（可選）",
+        category="商品分類或中文別名，例如 娃娃、立牌、手燈（可選）",
+        vendor="藝人／品牌或別名，例如 花譜、KAF、VWP（可選）",
+        available_only="是否只顯示目前有貨可購買的商品（預設 False）",
+    )
+    @app_commands.autocomplete(category=category_autocomplete, vendor=vendor_autocomplete)
+    async def search_cmd(
+        interaction: discord.Interaction,
+        query: str | None = None,
+        category: str | None = None,
+        vendor: str | None = None,
+        available_only: bool = False,
+    ) -> None:
+        if not query and not category and not vendor and not available_only:
             await interaction.response.send_message(
-                f"找不到符合「{query}」的商品。", ephemeral=True
+                "請至少指定一個條件（`query`、`category`、`vendor` 或 `available_only:True`），例如 `/search category:娃娃`。",
+                ephemeral=True,
             )
             return
+
+        items, total = bot.catalog.browse_items(
+            query=query,
+            vendor=vendor,
+            category=category,
+            available_only=available_only,
+            limit=25,
+        )
+        if not items:
+            await interaction.response.send_message(
+                "找不到符合條件的商品。", ephemeral=True
+            )
+            return
+
+        # Compact list mode when browsing > 5 matches (e.g. listing all plushies)
+        if total > 5:
+            lines: list[str] = []
+            for it in items:
+                avail_vs = [v for v in it.variants if v.available]
+                if avail_vs:
+                    tracked_qty = sum(v.quantity for v in avail_vs if v.quantity > 0)
+                    st = f"庫存 {tracked_qty}" if tracked_qty > 0 else "有貨"
+                    price = avail_vs[0].price
+                else:
+                    st = "完售"
+                    price = it.variants[0].price if it.variants else "-"
+                lines.append(
+                    f"• [{it.title}]({it.link})（{it.vendor}）— ¥{price}（{st}）"
+                )
+
+            filter_parts = []
+            if category:
+                filter_parts.append(resolve_category_alias(category))
+            if vendor:
+                filter_parts.append(resolve_vendor_alias(vendor))
+            if query:
+                filter_parts.append(f"「{query}」")
+            if available_only:
+                filter_parts.append("僅有貨")
+            title_suffix = " / ".join(filter_parts)
+
+            embeds: list[discord.Embed] = []
+            buf: list[str] = []
+            buf_len = 0
+            for line in lines:
+                if buf and buf_len + len(line) + 1 > 3800:
+                    embeds.append(
+                        discord.Embed(
+                            title=f"🔍 搜尋結果：{title_suffix}" if not embeds else None,
+                            description="\n".join(buf),
+                            color=discord.Color.blurple(),
+                        )
+                    )
+                    buf = []
+                    buf_len = 0
+                buf.append(line)
+                buf_len += len(line) + 1
+            if buf:
+                embeds.append(
+                    discord.Embed(
+                        title=f"🔍 搜尋結果：{title_suffix}" if not embeds else None,
+                        description="\n".join(buf),
+                        color=discord.Color.blurple(),
+                    )
+                )
+
+            footer = (
+                f"依上架時間由新到舊顯示前 {len(items)} 筆（共 {total} 筆符合）"
+                if total > len(items)
+                else f"共 {total} 筆符合（依上架時間由新到舊）"
+            )
+            embeds[-1].set_footer(text=footer)
+            await interaction.response.send_message(embeds=embeds, ephemeral=True)
+            return
+
         embeds = []
         for it in items:
             embed = discord.Embed(title=it.title, url=it.link, color=discord.Color.blurple())
             embed.add_field(name="藝人 / 品牌", value=it.vendor, inline=True)
+            if it.product_type:
+                embed.add_field(name="分類", value=it.product_type, inline=True)
             if it.preorder_end:
                 embed.add_field(
                     name="預購截止",
                     value=format_discord_time(it.preorder_end),
-                    inline=True,
+                    inline=False,
                 )
             lines = []
             for v in it.variants[:6]:

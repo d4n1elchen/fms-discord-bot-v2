@@ -7,7 +7,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
-from .vendors import filter_vendors_with_aliases, resolve_vendor_alias, vendor_matches
+from .vendors import (
+    filter_categories_with_aliases,
+    filter_vendors_with_aliases,
+    resolve_category_alias,
+    resolve_vendor_alias,
+    vendor_matches,
+)
 
 
 def _parse_iso(value: str | None) -> datetime | None:
@@ -408,6 +414,81 @@ class CatalogReader:
             matched.append((item, variant))
 
         return matched[:limit], len(matched)
+
+    def browse_items(
+        self,
+        *,
+        query: str | None = None,
+        vendor: str | None = None,
+        category: str | None = None,
+        available_only: bool = False,
+        limit: int = 25,
+    ) -> tuple[list[CatalogItem], int]:
+        """Flexible search/browse by optional keyword, vendor (with aliases/groups), category (with aliases), and availability."""
+        if not self.exists():
+            return [], 0
+
+        clauses = ["is_active = 1"]
+        params: list[object] = []
+
+        if query and query.strip():
+            q = query.strip()
+            resolved_v = resolve_vendor_alias(q)
+            resolved_c = resolve_category_alias(q)
+            clauses.append(
+                "(title LIKE ? OR vendor LIKE ? OR product_type LIKE ? OR vendor LIKE ? OR product_type LIKE ?)"
+            )
+            params.extend(
+                [f"%{q}%", f"%{q}%", f"%{q}%", f"%{resolved_v}%", f"%{resolved_c}%"]
+            )
+
+        if category and category.strip():
+            resolved_cat = resolve_category_alias(category)
+            clauses.append("product_type = ?")
+            params.append(resolved_cat)
+
+        if available_only:
+            clauses.append(
+                "EXISTS (SELECT 1 FROM variants v WHERE v.item_id = items.id AND v.is_active = 1 AND v.available = 1)"
+            )
+
+        where = " AND ".join(clauses)
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM items WHERE {where} ORDER BY published_at DESC",
+                params,
+            ).fetchall()
+
+            vendor_filter = vendor.strip() if vendor else ""
+            if vendor_filter.casefold() == "all":
+                vendor_filter = ""
+            if vendor_filter:
+                rows = [r for r in rows if vendor_matches(vendor_filter, str(r["vendor"]))]
+
+            total = len(rows)
+            sliced = rows[:limit]
+            ids = [int(r["id"]) for r in sliced]
+            vmap = self._fetch_variants_by_item(conn, ids)
+            items = [
+                self._row_to_item(r, tuple(vmap.get(int(r["id"]), [])))
+                for r in sliced
+            ]
+        return items, total
+
+    def list_categories(self, query: str = "", limit: int = 25) -> list[str]:
+        if not self.exists():
+            return []
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT product_type, COUNT(*) AS cnt FROM items
+                WHERE is_active = 1 AND product_type != ''
+                GROUP BY product_type
+                ORDER BY cnt DESC, product_type ASC
+                """
+            ).fetchall()
+        all_cats = [str(r["product_type"]) for r in rows]
+        return filter_categories_with_aliases(all_cats, query, limit=limit)
 
     def list_vendors_with_counts(self) -> list[tuple[str, int]]:
         if not self.exists():
