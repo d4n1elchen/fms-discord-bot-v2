@@ -199,3 +199,17 @@ def evaluate_catalog_freshness(
         return StaleCheckDecision("alert_recovered", age)
 
     return StaleCheckDecision("none", age)
+
+
+def is_preorder_ended(
+    preorder_end: datetime | None,
+    event_time: datetime,
+    *,
+    tolerance_minutes: int = 5,
+) -> bool:
+    """Return True if a sold_out event occurred at/after the item's preorder deadline."""
+    if preorder_end is None:
+        return False
+    end_utc = preorder_end.astimezone(timezone.utc)
+    ev_utc = event_time.astimezone(timezone.utc)
+    return ev_utc >= (end_utc - timedelta(minutes=tolerance_minutes))

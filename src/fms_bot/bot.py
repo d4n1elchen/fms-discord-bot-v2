@@ -13,8 +13,9 @@ from .alerts import (
     evaluate_catalog_freshness,
     evaluate_low_stock,
     find_due_preorder_reminders,
+    is_preorder_ended,
 )
-from .catalog_reader import CatalogReader
+from .catalog_reader import CatalogItem, CatalogReader
 from .state_db import (
     BotStateDB,
     normalize_remind_days,
@@ -26,6 +27,7 @@ from .ui import (
     SubscribeItemButton,
     build_channel_approval_view,
     build_grouped_preorder_dm_batches,
+    build_grouped_preorder_ended_batches,
     build_item_subscribe_view,
     build_low_stock_embed,
     build_new_collection_embed,
@@ -212,6 +214,7 @@ class FMSBot(commands.Bot):
 
         channels = self.state_db.list_channels()
         pending_edits: set[tuple[int, int]] = set()
+        ended_preorders: dict[tuple[int, str], dict[int, CatalogItem]] = {}
         for event in events:
             if event.event_type == "new_collection":
                 col = self.catalog.get_collection(event.item_id)
@@ -287,7 +290,14 @@ class FMSBot(commands.Bot):
 
                     elif event.event_type == "sold_out" and variant is not None:
                         self.state_db.clear_low_stock_state(ch_cfg.channel_id, variant.id)
-                        if ch_cfg.notify_sold_out:
+                        if is_preorder_ended(item.preorder_end, event.created_at):
+                            if ch_cfg.notify_sold_out and item.preorder_end is not None:
+                                end_key = preorder_end_key(item.preorder_end)
+                                ended_preorders.setdefault(
+                                    (ch_cfg.channel_id, end_key), {}
+                                )[item.id] = item
+                            pending_edits.add((ch_cfg.channel_id, item.id))
+                        elif ch_cfg.notify_sold_out:
                             sent = await channel.send(embed=build_sold_out_embed(item, variant))
                             self.state_db.upsert_tracked_message(
                                 channel_id=ch_cfg.channel_id,
@@ -394,6 +404,28 @@ class FMSBot(commands.Bot):
                     )
 
             self.state_db.set_cursor(event.id, "last_event_id")
+
+        # Send merged "Preorder Ended" messages grouped by exact preorder_end per channel
+        for (channel_id, _end_key), items_map in ended_preorders.items():
+            channel = self.get_channel(channel_id)
+            if channel is None:
+                try:
+                    channel = await self.fetch_channel(channel_id)
+                except discord.HTTPException:
+                    continue
+            if not isinstance(channel, discord.abc.Messageable):
+                continue
+            batches = build_grouped_preorder_ended_batches(list(items_map.values()))
+            for header, embeds in batches:
+                try:
+                    await channel.send(content=header, embeds=embeds)
+                    await asyncio.sleep(0.5)
+                except discord.HTTPException as exc:
+                    log.warning(
+                        "Failed sending merged preorder-ended notice to channel %d: %s",
+                        channel_id,
+                        exc,
+                    )
 
         # Live-update stock on the latest tracked card for items that changed without a new card
         now_utc = datetime.now(timezone.utc)

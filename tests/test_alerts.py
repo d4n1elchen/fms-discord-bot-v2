@@ -12,10 +12,15 @@ from fms_bot.alerts import (
     evaluate_catalog_freshness,
     evaluate_low_stock,
     find_due_preorder_reminders,
+    is_preorder_ended,
 )
 from fms_bot.catalog_reader import CatalogItem
 from fms_bot.state_db import BotStateDB
-from fms_bot.ui import build_grouped_preorder_dm_batches, preorder_end_key
+from fms_bot.ui import (
+    build_grouped_preorder_dm_batches,
+    build_grouped_preorder_ended_batches,
+    preorder_end_key,
+)
 from fms_bot.vendors import (
     filter_categories_with_aliases,
     filter_vendors_with_aliases,
@@ -334,6 +339,24 @@ class PreorderReminderTests(unittest.TestCase):
         self.assertEqual(t2.threshold, 50)
         self.state_db.delete_tracked_message(555, 1001)
         self.assertIsNone(self.state_db.get_tracked_message(555, 1001))
+
+    def test_preorder_ended_classification_and_grouping(self) -> None:
+        end_dt = datetime(2026, 12, 21, 4, 0, tzinfo=timezone.utc)
+        # Non-preorder -> never preorder ended
+        self.assertFalse(is_preorder_ended(None, end_dt))
+        # Sold out 1 hour BEFORE deadline -> true sold out
+        self.assertFalse(is_preorder_ended(end_dt, end_dt - timedelta(hours=1)))
+        # Sold out 2 minutes before deadline (within 5m tolerance) or 5 minutes after -> preorder ended
+        self.assertTrue(is_preorder_ended(end_dt, end_dt - timedelta(minutes=2)))
+        self.assertTrue(is_preorder_ended(end_dt, end_dt + timedelta(minutes=5)))
+
+        items = [self._make_preorder_item(i, "花譜", end_dt) for i in range(1, 10)]
+        batches = build_grouped_preorder_ended_batches(items, items_per_embed=8)
+        self.assertEqual(len(batches), 1)
+        header, embeds = batches[0]
+        self.assertIn("⌛ 預購已截止", header)
+        self.assertIn("9 件商品", header)
+        self.assertEqual(len(embeds), 2)
 
 
 if __name__ == "__main__":

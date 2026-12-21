@@ -254,6 +254,52 @@ def build_grouped_preorder_dm_batches(
     return batches
 
 
+def build_grouped_preorder_ended_batches(
+    items: Sequence[CatalogItem],
+    *,
+    items_per_embed: int = 8,
+    embeds_per_message: int = 10,
+) -> list[tuple[str, list[discord.Embed]]]:
+    """
+    Build merged channel message batches for preorder items that ended at the same time.
+    Returns a list of (content_header, embeds) tuples.
+    """
+    if not items:
+        return []
+
+    sorted_items = sorted(items, key=lambda it: (it.vendor, it.title))
+    unique_ends = {it.preorder_end for it in sorted_items if it.preorder_end is not None}
+    shared_end = next(iter(unique_ends)) if len(unique_ends) == 1 else None
+
+    batches: list[tuple[str, list[discord.Embed]]] = []
+    idx = 0
+    total = len(sorted_items)
+    while idx < total:
+        embeds: list[discord.Embed] = []
+        batch_count = 0
+        while len(embeds) < embeds_per_message and idx < total:
+            chunk = sorted_items[idx : idx + items_per_embed]
+            lines = [f"• [{it.title}]({it.link})（{it.vendor}）" for it in chunk]
+            desc = "\n".join(lines)
+            if shared_end is not None and len(embeds) == 0:
+                desc = f"截止時間：{format_discord_time(shared_end)}\n\n{desc}"
+
+            embed = discord.Embed(
+                description=desc[:4096],
+                color=discord.Color.light_grey(),
+            )
+            if len(embeds) == 0 and chunk[0].image_url:
+                embed.set_thumbnail(url=chunk[0].image_url)
+            embeds.append(embed)
+            batch_count += len(chunk)
+            idx += len(chunk)
+
+        header = f"### ⌛ 預購已截止 — 以下 {batch_count} 件商品"
+        batches.append((header, embeds))
+
+    return batches
+
+
 class SubscribeItemButton(
     discord.ui.DynamicItem[discord.ui.Button],
     template=r"fms:sub:item:(?P<item_id>[0-9]+)",
