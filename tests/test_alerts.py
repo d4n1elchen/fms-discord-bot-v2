@@ -14,11 +14,12 @@ from fms_bot.alerts import (
     find_due_preorder_reminders,
     is_preorder_ended,
 )
-from fms_bot.catalog_reader import CatalogItem
+from fms_bot.catalog_reader import CatalogItem, CatalogVariant
 from fms_bot.state_db import BotStateDB
 from fms_bot.ui import (
     build_grouped_preorder_dm_batches,
     build_grouped_preorder_ended_batches,
+    build_low_stock_embed,
     preorder_end_key,
 )
 from fms_bot.vendors import (
@@ -357,6 +358,31 @@ class PreorderReminderTests(unittest.TestCase):
         self.assertIn("⌛ 預購已截止", header)
         self.assertIn("9 件商品", header)
         self.assertEqual(len(embeds), 2)
+
+    def test_multi_variant_low_stock_embed_lists_all_variants_and_highlights_trigger(self) -> None:
+        now = datetime(2026, 12, 22, 0, 0, tzinfo=timezone.utc)
+        v_m = CatalogVariant(id=1, item_id=10, name="M", price="4500", available=True, quantity=8)
+        v_l = CatalogVariant(id=2, item_id=10, name="L", price="4500", available=True, quantity=40)
+        v_xl = CatalogVariant(id=3, item_id=10, name="XL", price="4500", available=False, quantity=0)
+        item = CatalogItem(
+            id=10,
+            title="Test Tee",
+            vendor="花譜",
+            link="https://findmestore.thinkr.jp/products/test-tee",
+            product_type="Tシャツ・カットソー",
+            image_url=None,
+            published_at=now,
+            preorder_start=None,
+            preorder_end=None,
+            variants=(v_m, v_l, v_xl),
+        )
+        embed = build_low_stock_embed(item, v_m, 10, 12, thresholds=(50, 10))
+        field_map = {f.name: f.value for f in embed.fields}
+        self.assertEqual(field_map["本次通知規格"], "**M**")
+        self.assertIn("👉 **M**", field_map["所有規格庫存"])
+        self.assertIn("• L", field_map["所有規格庫存"])
+        self.assertIn("• XL", field_map["所有規格庫存"])
+        self.assertIn("完售", field_map["所有規格庫存"])
 
 
 if __name__ == "__main__":

@@ -96,6 +96,44 @@ def build_new_item_embed(
     return _apply_stock_updated_footer(embed, stock_updated_at)
 
 
+def _variant_status_text(v: CatalogVariant) -> str:
+    if v.available and v.quantity > 0:
+        return f"庫存 {v.quantity}"
+    return "有貨" if v.available else "完售"
+
+
+def _add_all_variants_field(
+    embed: discord.Embed,
+    item: CatalogItem,
+    *,
+    highlight_variant_id: int | None = None,
+    field_name: str = "所有規格庫存",
+) -> None:
+    """For multi-variant items, append a field listing all variants with the triggering one highlighted."""
+    if not item.variants or (len(item.variants) == 1 and not item.variants[0].name):
+        return
+
+    display_variants = list(item.variants[:10])
+    if highlight_variant_id is not None and not any(
+        v.id == highlight_variant_id for v in display_variants
+    ):
+        match = next((v for v in item.variants if v.id == highlight_variant_id), None)
+        if match is not None:
+            display_variants[-1] = match
+
+    lines = []
+    for v in display_variants:
+        label = variant_label(v)
+        status = _variant_status_text(v)
+        if highlight_variant_id is not None and v.id == highlight_variant_id:
+            lines.append(f"👉 **{label}** — ¥{v.price}（**{status}**）")
+        else:
+            lines.append(f"• {label} — ¥{v.price}（{status}）")
+    if len(item.variants) > 10:
+        lines.append(f"... 共 {len(item.variants)} 種規格")
+    embed.add_field(name=field_name, value="\n".join(lines)[:1024], inline=False)
+
+
 def build_sold_out_embed(
     item: CatalogItem,
     variant: CatalogVariant,
@@ -109,8 +147,10 @@ def build_sold_out_embed(
     )
     embed.add_field(name="藝人 / 品牌", value=item.vendor, inline=True)
     if variant.name:
-        embed.add_field(name="規格", value=variant.name, inline=True)
+        embed.add_field(name="本次通知規格", value=f"**{variant.name}**", inline=True)
     embed.add_field(name="價格", value=f"¥{variant.price}", inline=True)
+    if len(item.variants) > 1:
+        _add_all_variants_field(embed, item, highlight_variant_id=variant.id)
     if item.image_url:
         embed.set_thumbnail(url=item.image_url)
     return _apply_stock_updated_footer(embed, stock_updated_at)
@@ -129,13 +169,15 @@ def build_restock_embed(
     )
     embed.add_field(name="藝人 / 品牌", value=item.vendor, inline=True)
     if variant.name:
-        embed.add_field(name="規格", value=variant.name, inline=True)
+        embed.add_field(name="本次通知規格", value=f"**{variant.name}**", inline=True)
     qty_str = (
         str(variant.quantity)
         if (variant.available and variant.quantity > 0)
         else ("有貨" if variant.available else "已完售")
     )
     embed.add_field(name="目前庫存", value=qty_str, inline=True)
+    if len(item.variants) > 1:
+        _add_all_variants_field(embed, item, highlight_variant_id=variant.id)
     if item.image_url:
         embed.set_thumbnail(url=item.image_url)
     return _apply_stock_updated_footer(embed, stock_updated_at)
@@ -172,7 +214,7 @@ def build_low_stock_embed(
     )
     embed.add_field(name="藝人 / 品牌", value=item.vendor, inline=True)
     if variant.name:
-        embed.add_field(name="規格", value=variant.name, inline=True)
+        embed.add_field(name="本次通知規格", value=f"**{variant.name}**", inline=True)
     if not variant.available:
         qty_text = "**已完售**"
     elif old_quantity is not None:
@@ -180,6 +222,8 @@ def build_low_stock_embed(
     else:
         qty_text = f"**{variant.quantity}**"
     embed.add_field(name="剩餘庫存", value=qty_text, inline=True)
+    if len(item.variants) > 1:
+        _add_all_variants_field(embed, item, highlight_variant_id=variant.id)
     if item.image_url:
         embed.set_thumbnail(url=item.image_url)
     return _apply_stock_updated_footer(embed, stock_updated_at)
