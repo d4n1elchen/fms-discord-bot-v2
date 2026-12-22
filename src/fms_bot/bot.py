@@ -114,6 +114,10 @@ class FMSBot(commands.Bot):
             return
         if self.user not in message.mentions:
             return
+        # Ignore implicit reply pings (replying to a bot card without explicitly @mentioning the bot)
+        bot_id = self.user.id
+        if f"<@{bot_id}>" not in message.content and f"<@!{bot_id}>" not in message.content:
+            return
 
         is_configured_channel = (
             message.guild is not None
