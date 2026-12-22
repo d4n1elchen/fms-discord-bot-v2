@@ -138,13 +138,19 @@ class FMSBot(commands.Bot):
                     )
                 avail_variants = [v for v in item.variants if v.available]
                 if avail_variants:
-                    v_lines = []
-                    for v in avail_variants[:5]:
-                        st = f"庫存 {v.quantity}" if v.quantity > 0 else "有貨"
-                        v_lines.append(f"• {variant_label(v)} — ¥{v.price}（{st}）")
-                    if len(avail_variants) > 5:
-                        v_lines.append(f"... 共 {len(avail_variants)} 種可購規格")
-                    embed.add_field(name="可購規格", value="\n".join(v_lines), inline=False)
+                    if len(avail_variants) == 1 and not avail_variants[0].name:
+                        v = avail_variants[0]
+                        st = str(v.quantity) if v.quantity > 0 else "有貨"
+                        embed.add_field(name="價格", value=f"¥{v.price}", inline=True)
+                        embed.add_field(name="庫存", value=st, inline=True)
+                    else:
+                        v_lines = []
+                        for v in avail_variants[:5]:
+                            st = f"庫存 {v.quantity}" if v.quantity > 0 else "有貨"
+                            v_lines.append(f"• {variant_label(v)} — ¥{v.price}（{st}）")
+                        if len(avail_variants) > 5:
+                            v_lines.append(f"... 共 {len(avail_variants)} 種可購規格")
+                        embed.add_field(name="可購規格", value="\n".join(v_lines), inline=False)
                 if item.image_url:
                     embed.set_thumbnail(url=item.image_url)
 
@@ -970,16 +976,26 @@ def _register_commands(bot: FMSBot) -> None:
                     value=format_discord_time(it.preorder_end),
                     inline=False,
                 )
-            lines = []
-            for v in it.variants[:6]:
+            if len(it.variants) == 1 and not it.variants[0].name:
+                v = it.variants[0]
                 st = (
-                    f"庫存 {v.quantity}"
+                    str(v.quantity)
                     if (v.available and v.quantity > 0)
                     else ("有貨" if v.available else "完售")
                 )
-                lines.append(f"• {variant_label(v)} — ¥{v.price}（{st}）")
-            if lines:
-                embed.add_field(name="規格", value="\n".join(lines), inline=False)
+                embed.add_field(name="價格", value=f"¥{v.price}", inline=True)
+                embed.add_field(name="庫存", value=st, inline=True)
+            else:
+                lines = []
+                for v in it.variants[:6]:
+                    st = (
+                        f"庫存 {v.quantity}"
+                        if (v.available and v.quantity > 0)
+                        else ("有貨" if v.available else "完售")
+                    )
+                    lines.append(f"• {variant_label(v)} — ¥{v.price}（{st}）")
+                if lines:
+                    embed.add_field(name="規格", value="\n".join(lines), inline=False)
             if it.image_url:
                 embed.set_thumbnail(url=it.image_url)
             embeds.append(embed)

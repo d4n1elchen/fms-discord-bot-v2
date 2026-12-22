@@ -70,17 +70,27 @@ def build_new_item_embed(
             inline=False,
         )
     if item.variants:
-        lines = []
-        for v in item.variants[:10]:
+        if len(item.variants) == 1 and not item.variants[0].name:
+            v = item.variants[0]
             status = (
-                f"庫存 {v.quantity}"
+                f"{v.quantity}"
                 if (v.available and v.quantity > 0)
                 else ("有貨" if v.available else "完售")
             )
-            lines.append(f"• {variant_label(v)} — ¥{v.price}（{status}）")
-        if len(item.variants) > 10:
-            lines.append(f"... 共 {len(item.variants)} 種規格")
-        embed.add_field(name="規格", value="\n".join(lines), inline=False)
+            embed.add_field(name="價格", value=f"¥{v.price}", inline=True)
+            embed.add_field(name="庫存", value=status, inline=True)
+        else:
+            lines = []
+            for v in item.variants[:10]:
+                status = (
+                    f"庫存 {v.quantity}"
+                    if (v.available and v.quantity > 0)
+                    else ("有貨" if v.available else "完售")
+                )
+                lines.append(f"• {variant_label(v)} — ¥{v.price}（{status}）")
+            if len(item.variants) > 10:
+                lines.append(f"... 共 {len(item.variants)} 種規格")
+            embed.add_field(name="規格", value="\n".join(lines), inline=False)
     if item.image_url:
         embed.set_thumbnail(url=item.image_url)
     return _apply_stock_updated_footer(embed, stock_updated_at)
@@ -98,7 +108,8 @@ def build_sold_out_embed(
         color=discord.Color.red(),
     )
     embed.add_field(name="藝人 / 品牌", value=item.vendor, inline=True)
-    embed.add_field(name="規格", value=variant_label(variant), inline=True)
+    if variant.name:
+        embed.add_field(name="規格", value=variant.name, inline=True)
     embed.add_field(name="價格", value=f"¥{variant.price}", inline=True)
     if item.image_url:
         embed.set_thumbnail(url=item.image_url)
@@ -117,7 +128,8 @@ def build_restock_embed(
         color=discord.Color.teal(),
     )
     embed.add_field(name="藝人 / 品牌", value=item.vendor, inline=True)
-    embed.add_field(name="規格", value=variant_label(variant), inline=True)
+    if variant.name:
+        embed.add_field(name="規格", value=variant.name, inline=True)
     qty_str = (
         str(variant.quantity)
         if (variant.available and variant.quantity > 0)
@@ -159,7 +171,8 @@ def build_low_stock_embed(
         color=color,
     )
     embed.add_field(name="藝人 / 品牌", value=item.vendor, inline=True)
-    embed.add_field(name="規格", value=variant_label(variant), inline=True)
+    if variant.name:
+        embed.add_field(name="規格", value=variant.name, inline=True)
     if not variant.available:
         qty_text = "**已完售**"
     elif old_quantity is not None:
