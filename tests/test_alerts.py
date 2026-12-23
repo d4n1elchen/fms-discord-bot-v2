@@ -13,9 +13,10 @@ from fms_bot.alerts import (
     evaluate_low_stock,
     find_due_preorder_reminders,
     is_preorder_ended,
+    should_delete_superseded_card,
 )
 from fms_bot.catalog_reader import CatalogItem, CatalogVariant
-from fms_bot.state_db import BotStateDB
+from fms_bot.state_db import BotStateDB, TrackedItemMessage
 from fms_bot.ui import (
     build_grouped_preorder_dm_batches,
     build_grouped_preorder_ended_batches,
@@ -383,6 +384,49 @@ class PreorderReminderTests(unittest.TestCase):
         self.assertIn("• L", field_map["所有規格庫存"])
         self.assertIn("• XL", field_map["所有規格庫存"])
         self.assertIn("完售", field_map["所有規格庫存"])
+
+    def test_should_delete_superseded_card_progression(self) -> None:
+        card_50 = TrackedItemMessage(
+            channel_id=1, item_id=10, message_id=100, card_type="low_stock",
+            variant_id=20, threshold=50, updated_at="",
+        )
+        card_10 = TrackedItemMessage(
+            channel_id=1, item_id=10, message_id=101, card_type="low_stock",
+            variant_id=20, threshold=10, updated_at="",
+        )
+        card_new = TrackedItemMessage(
+            channel_id=1, item_id=10, message_id=102, card_type="new_item",
+            variant_id=None, threshold=None, updated_at="",
+        )
+
+        # 50 -> 10 replaces 50
+        self.assertTrue(
+            should_delete_superseded_card(
+                card_50, new_card_type="low_stock", new_variant_id=20, new_threshold=10
+            )
+        )
+        # 10 -> sold_out replaces 10; 50 -> sold_out replaces 50
+        self.assertTrue(
+            should_delete_superseded_card(
+                card_10, new_card_type="sold_out", new_variant_id=20
+            )
+        )
+        self.assertTrue(
+            should_delete_superseded_card(
+                card_50, new_card_type="sold_out", new_variant_id=20
+            )
+        )
+        # Never deletes new_item or another variant's card
+        self.assertFalse(
+            should_delete_superseded_card(
+                card_new, new_card_type="low_stock", new_variant_id=20, new_threshold=50
+            )
+        )
+        self.assertFalse(
+            should_delete_superseded_card(
+                card_50, new_card_type="low_stock", new_variant_id=99, new_threshold=10
+            )
+        )
 
 
 if __name__ == "__main__":

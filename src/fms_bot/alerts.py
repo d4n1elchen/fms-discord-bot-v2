@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Sequence
 
 from .catalog_reader import CatalogItem
-from .state_db import BotStateDB
+from .state_db import BotStateDB, TrackedItemMessage
 from .vendors import vendor_matches
 
 
@@ -213,3 +213,32 @@ def is_preorder_ended(
     end_utc = preorder_end.astimezone(timezone.utc)
     ev_utc = event_time.astimezone(timezone.utc)
     return ev_utc >= (end_utc - timedelta(minutes=tolerance_minutes))
+
+
+def should_delete_superseded_card(
+    tracked: TrackedItemMessage | None,
+    *,
+    new_card_type: str,
+    new_variant_id: int | None,
+    new_threshold: int | None = None,
+) -> bool:
+    """
+    Decide whether an existing tracked channel card should be deleted before posting
+    a higher-severity card in the progression: low_stock (50) -> low_stock (10) -> sold_out.
+
+    Never deletes `new_item` or `restock` cards.
+    """
+    if tracked is None or tracked.card_type != "low_stock":
+        return False
+    if tracked.variant_id != new_variant_id:
+        return False
+    if new_card_type == "sold_out":
+        return True
+    if (
+        new_card_type == "low_stock"
+        and tracked.threshold is not None
+        and new_threshold is not None
+        and new_threshold < tracked.threshold
+    ):
+        return True
+    return False

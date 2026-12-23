@@ -14,6 +14,7 @@ from .alerts import (
     evaluate_low_stock,
     find_due_preorder_reminders,
     is_preorder_ended,
+    should_delete_superseded_card,
 )
 from .catalog_reader import CatalogItem, CatalogReader
 from .state_db import (
@@ -308,6 +309,27 @@ class FMSBot(commands.Bot):
                                 )[item.id] = item
                             pending_edits.add((ch_cfg.channel_id, item.id))
                         elif ch_cfg.notify_sold_out:
+                            prev = self.state_db.get_tracked_message(
+                                ch_cfg.channel_id, item.id
+                            )
+                            if (
+                                should_delete_superseded_card(
+                                    prev,
+                                    new_card_type="sold_out",
+                                    new_variant_id=variant.id,
+                                )
+                                and prev is not None
+                                and hasattr(channel, "get_partial_message")
+                            ):
+                                try:
+                                    await channel.get_partial_message(prev.message_id).delete()  # type: ignore[attr-defined]
+                                except discord.HTTPException as exc:
+                                    log.warning(
+                                        "Failed deleting superseded card %d in channel %d: %s",
+                                        prev.message_id,
+                                        ch_cfg.channel_id,
+                                        exc,
+                                    )
                             sent = await channel.send(embed=build_sold_out_embed(item, variant))
                             self.state_db.upsert_tracked_message(
                                 channel_id=ch_cfg.channel_id,
@@ -382,6 +404,28 @@ class FMSBot(commands.Bot):
                                 decision.should_alert
                                 and decision.triggered_threshold is not None
                             ):
+                                prev = self.state_db.get_tracked_message(
+                                    ch_cfg.channel_id, item.id
+                                )
+                                if (
+                                    should_delete_superseded_card(
+                                        prev,
+                                        new_card_type="low_stock",
+                                        new_variant_id=variant.id,
+                                        new_threshold=decision.triggered_threshold,
+                                    )
+                                    and prev is not None
+                                    and hasattr(channel, "get_partial_message")
+                                ):
+                                    try:
+                                        await channel.get_partial_message(prev.message_id).delete()  # type: ignore[attr-defined]
+                                    except discord.HTTPException as exc:
+                                        log.warning(
+                                            "Failed deleting superseded card %d in channel %d: %s",
+                                            prev.message_id,
+                                            ch_cfg.channel_id,
+                                            exc,
+                                        )
                                 embed = build_low_stock_embed(
                                     item,
                                     variant,
